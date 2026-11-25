@@ -1,0 +1,1 @@
+- **Show the highest Go thinking level in the Desktop picker.** The three pilot models present Extra High and forward it as Max to OpenCode Go.

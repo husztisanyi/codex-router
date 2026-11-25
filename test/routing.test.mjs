@@ -7590,6 +7590,7 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
         body: JSON.stringify({
           model: `responses/opencode-go-responses-${gatewayModel}`,
           stream: true,
+          reasoning: { effort: "xhigh" },
           stream_options: { include_obfuscation: true },
           input: portableInput,
         }),
@@ -7598,6 +7599,7 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
       assert.match(await portable.text(), /"input_tokens":2/);
       assert.equal(upstreamRequests.at(-1).url, "/v1/responses");
       assert.equal(upstreamRequests.at(-1).body.model, upstreamModel);
+      assert.deepEqual(upstreamRequests.at(-1).body.reasoning, { effort: "max" });
       assert.deepEqual(upstreamRequests.at(-1).body.input, portableInput);
       assert.equal(upstreamRequests.at(-1).body.stream_options, undefined);
     }

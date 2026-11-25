@@ -15,7 +15,7 @@
         { "effort": "low", "description": "Quick reasoning" },
         { "effort": "medium", "description": "Balanced reasoning" },
         { "effort": "high", "description": "Deep reasoning" },
-        { "effort": "max", "description": "Maximum reasoning depth" }
+        { "effort": "xhigh", "description": "Maximum reasoning depth on OpenCode Go" }
       ],
       "contextWindow": 1000000,
       "autoCompact": 400000,

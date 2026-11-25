@@ -1110,6 +1110,10 @@ function normalizeBody(buffer, contentType, route) {
       // Go translates these models' Responses requests to Chat Completions.
       // It rejects Responses stream options even with the full input present.
       delete payload.stream_options;
+      // The Desktop picker offers Extra High but hides the API's Max value.
+      if (payload.reasoning?.effort === "xhigh") {
+        payload.reasoning = { ...payload.reasoning, effort: "max" };
+      }
     }
     if (usesDeepSeekResponses(model)) {
       // Codex subagent overrides may supply both spellings. Responses uses

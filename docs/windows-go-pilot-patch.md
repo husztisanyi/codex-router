@@ -10,6 +10,6 @@ node scripts/build-windows-go-pilot-catalog.mjs NATIVE_JSON CANDIDATE_JSON
 
 For an existing pilot with a custom seed template, pass it as the middle argument. Back up the active catalog and Codex configuration, keep the existing provider and credentials, and use the existing launcher to restart the router. Reopen Desktop to reload the catalog. To set the general effort default, use `model_reasoning_effort = "medium"` in the root Codex configuration.
 
-The three manual Go models advertise their own supported request values. DeepSeek defaults to Medium, which DeepSeek maps to its High tier, and also offers Low and Max. Auto retains its existing route-specific effort policy.
+The three manual Go models advertise Desktop-compatible controls. Extra High is forwarded as Max for these routes. DeepSeek defaults to Medium, which DeepSeek maps to its High tier, and also offers Low and Extra High. Auto retains its existing route-specific effort policy.
 
 Rollback by restoring the backed-up files and reverting the patch on the local router branch, then restart the router and reopen Desktop. Do not package account catalogs, keys, local settings, chat data or diagnostic logs.
