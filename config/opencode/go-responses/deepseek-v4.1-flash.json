@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "slug": "opencode-go-responses/deepseek-v4.1-flash",
+      "gatewayModel": "opencode-go-responses-deepseek-v4-1-flash",
+      "upstreamModel": "deepseek-v4.1-flash",
+      "provider": "opencode-go-responses",
+      "listed": false,
+      "displayName": "DeepSeek V4.1 Flash (OpenCode Go Responses)",
+      "description": "OpenCode Go Responses route for the Windows coding pilot.",
+      "priority": 39,
+      "defaultEffort": "medium",
+      "reasoningLevels": [
+        { "effort": "low", "description": "Quick reasoning" },
+        { "effort": "medium", "description": "Standard reasoning (DeepSeek high tier)" },
+        { "effort": "max", "description": "Maximum reasoning depth" }
+      ],
+      "contextWindow": 1000000,
+      "autoCompact": 400000,
+      "inputModalities": ["text"],
+      "searchTool": { "mode": "standalone" },
+      "compHash": "opencode-go-responses-deepseek-v4-1-flash-v1"
+    }
+  ]
+}

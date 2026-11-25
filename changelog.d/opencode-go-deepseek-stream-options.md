@@ -1,0 +1,1 @@
+- **Fix a Desktop request error on DeepSeek V4.1 Flash.** The OpenCode Go Responses route drops unsupported stream options while preserving conversation input and streaming responses.

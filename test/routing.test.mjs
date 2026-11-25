@@ -7419,6 +7419,11 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
       return;
     }
     if (request.url.endsWith("/responses")) {
+      if (["deepseek-v4.1-flash", "glm-5.3-flash", "minimax-m3.1-flash"].includes(body.model) &&
+        body.stream_options !== undefined) {
+        json(response, 400, { error: { message: "stream_options: requires a native Responses target" } });
+        return;
+      }
       if (body.stream === true) {
         response.writeHead(200, { "Content-Type": "text/event-stream" });
         response.end([
@@ -7572,6 +7577,30 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
     assert.match(responseStream, /"output_index":0/);
     assert.match(responseStream, /"output_index":1/);
     assert.match(responseStream, /"input_tokens":2/);
+
+    const portableInput = [{ type: "message", role: "user", content: [{ type: "input_text", text: "test" }] }];
+    for (const [gatewayModel, upstreamModel] of [
+      ["deepseek-v4-1-flash", "deepseek-v4.1-flash"],
+      ["glm-5-3-flash", "glm-5.3-flash"],
+      ["minimax-m3-1-flash", "minimax-m3.1-flash"],
+    ]) {
+      const portable = await fetch(`${base}/v1/responses`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: `responses/opencode-go-responses-${gatewayModel}`,
+          stream: true,
+          stream_options: { include_obfuscation: true },
+          input: portableInput,
+        }),
+      });
+      assert.equal(portable.status, 200, upstreamModel);
+      assert.match(await portable.text(), /"input_tokens":2/);
+      assert.equal(upstreamRequests.at(-1).url, "/v1/responses");
+      assert.equal(upstreamRequests.at(-1).body.model, upstreamModel);
+      assert.deepEqual(upstreamRequests.at(-1).body.input, portableInput);
+      assert.equal(upstreamRequests.at(-1).body.stream_options, undefined);
+    }
   } finally {
     await stopChild(forwarder);
     await closeServer(upstream.server);
@@ -7748,6 +7777,79 @@ test("router strips empty text parts and drops the messages left with nothing", 
     await stopChild(router);
     await closeServer(gateway.server);
     await closeServer(native.server);
+  }
+});
+
+test("DeepSeek Go continues a Desktop chat with empty companion-page events", async () => {
+  const upstreamRequests = [];
+  const upstream = await mockServer(async (request, response) => {
+    upstreamRequests.push(await bodyJson(request));
+    json(response, 200, {
+      id: "resp-desktop-followup",
+      object: "response",
+      status: "completed",
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "OK" }] }],
+    });
+  });
+  const forwarderPort = await openPort();
+  const forwarder = run("api-forwarder.mjs", {
+    CODEX_ROUTER_API_PORT: String(forwarderPort),
+    OPENCODE_GO_BASE_URL: `http://127.0.0.1:${upstream.port}/v1`,
+    OPENCODE_API_KEY: "TEST_OPENCODE_GO_API_KEY",
+    OPENCODE_GO_API_KEY: "TEST_OPENCODE_GO_API_KEY",
+  });
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_ROUTER_API_BASE_URL: `http://127.0.0.1:${forwarderPort}/v1`,
+  });
+  const userMessage = (text) => ({
+    type: "message", role: "user", content: [{ type: "input_text", text }],
+  });
+  const pageEvent = (name, output) => ({
+    type: "function_call_output", namespace: "agent", call_id: null, name, output,
+  });
+  const send = (input) => fetch(`${routerBase(routerPort)}/responses`, {
+    method: "POST",
+    headers: { Authorization: "Bearer CHATGPT_SESSION_TOKEN", "Content-Type": "application/json" },
+    body: JSON.stringify({ model: "opencode-go-responses/deepseek-v4.1-flash", stream: false, input }),
+  });
+  try {
+    await waitFor(`http://127.0.0.1:${forwarderPort}/health`, forwarder, {
+      Authorization: `Bearer ${INTERNAL_KEY}`,
+    });
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    const firstInput = userMessage("Say OK");
+    const first = await send([firstInput]);
+    assert.equal(first.status, 200, await first.clone().text());
+    const assistant = (await first.json()).output[0];
+    const followup = userMessage("What model are you?");
+    const second = await send([
+      firstInput,
+      assistant,
+      pageEvent("codex_apps_open_page", '{"page_id":null}'),
+      pageEvent("codex_apps_selected_page_part_1_of_1",
+        'Companion Page snapshot part 1 of 1:\n{"page_id":null,"document_view":null}'),
+      followup,
+    ]);
+    assert.equal(second.status, 200, await second.text());
+    assert.equal(upstreamRequests.length, 2);
+    assert.deepEqual(upstreamRequests[1].input.map((item) => item.content[0].text), [
+      "Say OK", "OK", "What model are you?",
+    ]);
+
+    for (const event of [
+      pageEvent("other_agent_event", '{"page_id":null}'),
+      pageEvent("codex_apps_open_page", '{"page_id":"open-page"}'),
+    ]) {
+      const invalid = await send([firstInput, assistant, event, followup]);
+      assert.equal(invalid.status, 400, await invalid.text());
+    }
+    assert.equal(upstreamRequests.length, 2);
+  } finally {
+    await stopChild(router);
+    await stopChild(forwarder);
+    await closeServer(upstream.server);
   }
 });
 

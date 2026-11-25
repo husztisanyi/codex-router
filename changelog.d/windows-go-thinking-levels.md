@@ -1,0 +1,1 @@
+- **Expose selectable thinking levels for the Windows Go pilot.** DeepSeek defaults to Medium, and GLM and MiniMax offer their verified request options. The picker catalog generator is included with the source.

@@ -1,0 +1,1 @@
+- **Fix follow-up turns in Desktop chats routed to external providers.** Empty companion-page notices without a tool call ID are omitted before sending conversation history to the provider.

@@ -1,0 +1,1 @@
+- **Add an opt-in coding pilot with a shared model picker.** Choose Terra, Sol or DeepSeek directly, or select Auto to choose one route for a new chat.

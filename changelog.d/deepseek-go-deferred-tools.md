@@ -1,0 +1,1 @@
+- **Reduce startup latency on the Windows pilot's direct DeepSeek Go route.** Advertise client-side tool search so Codex can discover connectors on demand instead of attaching the entire connector catalog to every request.

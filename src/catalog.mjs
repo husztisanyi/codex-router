@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { codingPilotCatalog, codingPilotEnabled, FLASH_MODEL } from "./coding-task-routing.mjs";
 import {
   existsSync,
   readFileSync,
@@ -50,7 +51,7 @@ import {
   NATIVE_CONTEXT_VARIANT_SLUGS,
   withNativeContextVariants,
 } from "./native-context-variants.mjs";
-import { selectedConfiguredListedModels, configuredProviderIds } from "./provider-selection.mjs";
+import { selectedConfiguredListedModels, configuredProviderIds, readProviderSelection } from "./provider-selection.mjs";
 import { assertStateOwnership } from "./state-owner.mjs";
 import { scanTomlDocument, tomlStringValue } from "./toml-structure.mjs";
 import { applyVisionBridge, resolveVisionEngine } from "./vision-bridge.mjs";
@@ -1169,6 +1170,10 @@ export function publishCatalog({ refreshNative = refresh, output = true } = {}) 
   const previousAliases = readNativeAliasSnapshot();
   const userSlugs = new Set(readUserModels().map((model) => String(model.slug)));
   const selectedModels = selectedConfiguredListedModels();
+  if (codingPilotEnabled() && readProviderSelection().includes("opencode-go-responses") &&
+      configuredProviderIds().includes("opencode-go-responses")) {
+    selectedModels.push({ ...MODEL_BY_SLUG.get(FLASH_MODEL), listed: true });
+  }
   const loginFree = loginFreeConfigured();
   // Before the picker state is read, not after: new router models are opt-in
   // in a normal signed-in Codex install.  Curation or a picker "show" action
@@ -1308,8 +1313,9 @@ export function publishCatalog({ refreshNative = refresh, output = true } = {}) 
     atomicJson(NATIVE_ALIAS_PATH, { version: 1, mode: aliasMode, aliases, bindings });
     writeAnnouncedAt(announcedAt);
     atomicJson(MERGED_CATALOG_PATH, {
-      models: publishHiddenAfterVisible(merged.map((model) => {
+      models: publishHiddenAfterVisible((codingPilotEnabled() ? codingPilotCatalog(merged) : merged).map((model) => {
         const slug = String(model.slug);
+        if (codingPilotEnabled()) return model;
         // In login-free mode a native-looking slot is an alias for a routed
         // model, so visibility follows the canonical routed slug that the
         // operator selected. Normal signed-in native base entries remain

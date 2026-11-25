@@ -1,0 +1,75 @@
+import fs from "node:fs";
+
+const [nativePath, secondPath, thirdPath] = process.argv.slice(2);
+const [directPath, outputPath] = thirdPath ? [secondPath, thirdPath] : [undefined, secondPath];
+if (!nativePath || !outputPath) {
+  throw new Error("Usage: node build-windows-go-pilot-catalog.mjs NATIVE_JSON [DIRECT_TEMPLATE_JSON] OUTPUT_JSON");
+}
+
+const { models: natives } = JSON.parse(fs.readFileSync(nativePath, "utf8"));
+const direct = directPath ? JSON.parse(fs.readFileSync(directPath, "utf8")).models[0] : {
+  description: "DeepSeek V4.1 Flash via OpenCode Go",
+  base_instructions: "Help the user with their coding tasks.",
+  shell_type: "shell_command",
+  supported_in_api: true,
+  support_verbosity: false,
+  truncation_policy: { mode: "tokens", limit: 10000 },
+  experimental_supported_tools: [],
+  prefer_websockets: false,
+};
+const terra = natives.find((model) => model.slug === "gpt-6.1-terra");
+const medium = terra?.supported_reasoning_levels.find((level) => level.effort === "medium");
+if (!medium) throw new Error("The native catalog does not contain Terra Medium");
+
+function routedEntry(id) {
+  const path = new URL(`../config/opencode/go-responses/${id}.json`, import.meta.url);
+  const { models: [model] } = JSON.parse(fs.readFileSync(path, "utf8"));
+  return {
+    ...direct,
+    slug: model.slug,
+    display_name: model.displayName,
+    description: model.description,
+    priority: model.priority,
+    visibility: "list",
+    default_reasoning_level: model.defaultEffort,
+    supported_reasoning_levels: model.reasoningLevels,
+    context_window: model.contextWindow,
+    max_context_window: model.contextWindow,
+    auto_compact_token_limit: model.autoCompact,
+    input_modalities: model.inputModalities,
+    supports_search_tool: model.searchTool?.mode === "standalone",
+    comp_hash: model.compHash,
+  };
+}
+
+const deepSeekRoute = routedEntry("deepseek-v4.1-flash");
+const deepSeek = {
+  ...direct,
+  slug: deepSeekRoute.slug,
+  display_name: "DeepSeek V4.1 Flash (OpenCode Go)",
+  visibility: "list",
+  priority: 0,
+  default_reasoning_level: deepSeekRoute.default_reasoning_level,
+  supported_reasoning_levels: deepSeekRoute.supported_reasoning_levels,
+  supports_search_tool: deepSeekRoute.supports_search_tool,
+};
+const auto = {
+  ...direct,
+  slug: "pilot/auto",
+  display_name: "Auto",
+  description: "Choose Terra Medium or DeepSeek Flash when a new chat starts.",
+  visibility: "list",
+  priority: 0,
+  upgrade: null,
+  default_reasoning_level: "medium",
+  supported_reasoning_levels: [medium],
+  input_modalities: ["text"],
+  prefer_websockets: false,
+  use_responses_lite: true,
+  availability_nux: null,
+};
+const models = [...natives, deepSeek, auto, routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash")];
+if (new Set(models.map((model) => model.slug)).size !== models.length) {
+  throw new Error("Duplicate model slug in the pilot catalog");
+}
+fs.writeFileSync(outputPath, JSON.stringify({ models }, null, 1));

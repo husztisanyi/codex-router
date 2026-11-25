@@ -93,7 +93,28 @@ function safeUpstreamAttempts(value) {
 // fields were lost that way on 2026-09-17 and found only because someone went
 // looking for them in the ledger. A new statistic belongs in three places - this
 // list, the emitted object below, and the reader's aggregate if it has one.
+export function safeGoBilling(value) {
+  if (!value || !["go", "go-plus", "go-teams", "balance", "free"].includes(value.source)) return undefined;
+  const checked = { source: value.source };
+  for (const field of ["balanceUsd", "allowanceUsd"]) {
+    const amount = value[field];
+    if (typeof amount === "number" && Number.isFinite(amount) && amount >= 0) checked[field] = amount;
+  }
+  return checked;
+}
+
+export function goBillingFromResponsesEvent(event) {
+  const usage = event?.type === "response.completed" ? event.response?.usage : undefined;
+  if (usage?.opencode?.estimated === true) return undefined;
+  return safeGoBilling({
+    source: usage?.opencode?.billing_source,
+    balanceUsd: usage?.cost,
+    allowanceUsd: usage?.opencode?.allowance,
+  });
+}
+
 export function recordUsageEvent({
+  goBilling,
   model,
   provider,
   status,
@@ -250,6 +271,7 @@ export function recordUsageEvent({
       emptyCompletionRetried,
     }),
     meteringVersion: 1,
+    ...(provider === "opencode-go" && safeGoBilling(goBilling) ? { goBilling: safeGoBilling(goBilling) } : {}),
     at: new Date(at).toISOString(),
     model: safeText(model, "unknown"),
     provider: safeText(provider, "unknown"),
@@ -590,6 +612,7 @@ export function recentUsageEvents({
         return {
           ...serviceTierMetadata(event),
           ...(event.meteringVersion === 1 ? { meteringVersion: 1 } : {}),
+          ...(event.provider === "opencode-go" && safeGoBilling(event.goBilling) ? { goBilling: safeGoBilling(event.goBilling) } : {}),
           at: event.at,
           model: safeText(event.model, "unknown"),
           // Historical events may carry a protocol-variant provider id; fold

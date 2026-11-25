@@ -1,0 +1,1 @@
+- **Offer GLM-5.3-Flash and MiniMax M3.1 Flash in the Windows coding pilot.** Both use the existing OpenCode Go account, with on-demand tool discovery and compatibility for Desktop streaming requests.

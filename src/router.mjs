@@ -102,6 +102,9 @@ import {
   usesDeepSeekResponses,
 } from "./deepseek-responses.mjs";
 import { exactRouteProbeRequested } from "./exact-route-probe.mjs";
+import { goBillingFromResponsesEvent } from "./usage-events.mjs";
+import { AUTO_MODEL, FLASH_MODEL, codingPilotEnabled, resolveCodingAuto } from "./coding-task-routing.mjs";
+import { STATE_DIR as CODING_PILOT_STATE_DIR } from "./paths.mjs";
 import {
   MERGED_CATALOG_PATH,
   NATIVE_CATALOG_PATH,
@@ -1773,9 +1776,26 @@ function normalizeOrphanAppToolOutput(item) {
   return messageItem(`[Codex app tool result: codex_app.${item.name}]\n${output}`);
 }
 
+function isEmptyCompanionPageEvent(item) {
+  if (
+    item?.type !== "function_call_output" ||
+    item.namespace !== "agent" ||
+    item.call_id != null
+  ) {
+    return false;
+  }
+  return (
+    (item.name === "codex_apps_open_page" && item.output === '{"page_id":null}') ||
+    (item.name === "codex_apps_selected_page_part_1_of_1" &&
+      item.output === 'Companion Page snapshot part 1 of 1:\n{"page_id":null,"document_view":null}')
+  );
+}
+
 function normalizeProviderAppToolOutputs(input) {
   if (!Array.isArray(input)) return input;
-  return input.map(normalizeOrphanAppToolOutput);
+  // Desktop can persist empty companion-panel notices as tool outputs without
+  // a call. There is no document to replay and no originating call to pair.
+  return input.filter((item) => !isEmptyCompanionPageEvent(item)).map(normalizeOrphanAppToolOutput);
 }
 
 function normalizeRoutedInput(input) {
@@ -4636,6 +4656,7 @@ async function handleResponses(request, response, requestUrl) {
   let activityStatus;
   let usageRecorded = false;
   let generationOutcome;
+  let goBilling;
   let turnHttpStatus;
   let freePool;
   const recordTurnUsage = (fields, metadata) => {
@@ -4651,7 +4672,7 @@ async function handleResponses(request, response, requestUrl) {
     // The HTTP envelope remains committed even when a later SSE terminal fails.
     turnHttpStatus = response.headersSent ? response.statusCode :
       fields.status >= 100 ? fields.status : upstreamStatus;
-    recordObservedUsage({ ...fields, httpStatus: turnHttpStatus, generationOutcome }, metadata);
+    recordObservedUsage({ ...fields, httpStatus: turnHttpStatus, generationOutcome, goBilling }, metadata);
   };
   bindClientAbort(request, response, () => {
     clientGone = true;
@@ -4660,7 +4681,7 @@ async function handleResponses(request, response, requestUrl) {
   });
   try {
     if (!requireCodexTransport(request, response)) return;
-    const exactRouteProbe = exactRouteProbeRequested(request.headers);
+    let exactRouteProbe = exactRouteProbeRequested(request.headers);
     const contentEncoding = String(request.headers["content-encoding"] || "");
     const compressed = contentEncoding.split(",").some((value) => value.trim() && value.trim().toLowerCase() !== "identity");
     const received = await readResponsesRequest(request, {
@@ -4670,6 +4691,42 @@ async function handleResponses(request, response, requestUrl) {
       maxHistoryBytes: INCOMING_HISTORY_DECODED_BYTES,
     });
     let payload = received.payload;
+    if (codingPilotEnabled() && payload.model === AUTO_MODEL) {
+      let decision;
+      try {
+        decision = resolveCodingAuto({
+          stateDir: CODING_PILOT_STATE_DIR,
+          threadId: threadIdFromHeaders(request.headers),
+          payload,
+        });
+      } catch {
+        writeJson(response, 503, { error: { type: "auto_state_unavailable", message: "Auto route state is unavailable." } });
+        return;
+      }
+      if (decision.error) {
+        if (process.env.CODEX_CODING_ROUTER_TRACE === "1") {
+          const shape = Array.isArray(payload.input) ? payload.input.map((item) => ({
+            type: item.type, role: item.role,
+            content: Array.isArray(item.content) ? item.content.map((part) => ({ type: part.type,
+              wrapper: typeof part.text === "string" ? part.text.match(/^<(environment_context|INSTRUCTIONS|user_instructions|permissions instructions)[ >]/)?.[1] : undefined
+            })) : typeof item.content,
+          })) : typeof payload.input;
+          console.error("[coding-auto]", JSON.stringify({ reason: decision.error, shape,
+            previousResponse: Boolean(payload.previous_response_id) }));
+        }
+        writeJson(response, 409, { error: { type: "auto_cannot_route", message: decision.error } });
+        return;
+      }
+      diagnostics.codingAutoReason = decision.reason;
+      const reasoning = { ...payload.reasoning, effort: decision.effort };
+      // The Auto catalog uses Codex Responses Lite for the native route.
+      // OpenCode Go explicitly rejects this native-only reasoning option.
+      if (decision.model === FLASH_MODEL) delete reasoning.context;
+      else delete reasoning.summary;
+      payload = { ...payload, model: decision.model, reasoning };
+      exactRouteProbe = true;
+    }
+    if (codingPilotEnabled() && payload.model === FLASH_MODEL) exactRouteProbe = true;
     timing.mark("parsedMs");
     if (received.stats.imagesDropped > 0) {
       console.error(`[codex-router] bounded incoming image history dropped=${received.stats.imagesDropped} image-bytes-saved=${received.stats.imageBytesSaved} decoded-bytes=${received.stats.decodedBytes}`);
@@ -4681,6 +4738,14 @@ async function handleResponses(request, response, requestUrl) {
       return;
     }
     const directRoute = MODEL_BY_SLUG.get(requestedModel);
+    if (codingPilotEnabled() && requestedModel === FLASH_MODEL &&
+        (!directRoute || !routeProviderEnabled(directRoute.provider))) {
+      writeJson(response, 503, { error: {
+        type: "coding_pilot_route_unavailable",
+        message: "The configured OpenCode Go route is unavailable. Select a model for a new chat.",
+      } });
+      return;
+    }
     let alias = { kind: "native" };
     if (!directRoute && requestedModel && !isProviderPrefixedSlug(requestedModel)) {
       let snapshot;
@@ -4738,7 +4803,7 @@ async function handleResponses(request, response, requestUrl) {
     // them to the configured routed model; a target that is unknown or whose
     // provider is hidden leaves the turn native rather than trading a quota
     // failure for a routing error.
-    if (!registeredRoute && requestedModel) {
+    if (!registeredRoute && requestedModel && !codingPilotEnabled()) {
       const redirectSlug = readNativeRedirect();
       if (COMPATIBILITY_DISABLED_MODELS.has(redirectSlug)) {
         writeJson(response, 409, compatibilityLayerError(redirectSlug));
@@ -5127,6 +5192,14 @@ async function handleResponses(request, response, requestUrl) {
       }
     } else {
       const native = { ...payload };
+      if (process.env.CODEX_CODING_ROUTER_TRACE === "1" && codingPilotEnabled()) {
+        console.error("[coding-native-shape]", JSON.stringify({ keys: Object.keys(native).sort(),
+          input: Array.isArray(native.input) ? native.input.map((entry) => entry.type) : typeof native.input,
+          toolKinds: Array.isArray(native.tools) ? native.tools.map((entry) => entry.type).sort() : [],
+          summary: native.reasoning?.summary, effort: native.reasoning?.effort,
+          verbosity: native.text?.verbosity, stream: native.stream, store: native.store,
+        }));
+      }
       if (!compactV1) markResponsesStream(response, { minimalFailure: true });
       const substitutedCaller = callerBroughtNoUpstreamCredential(request);
       // An extended-window variant is the model it was derived from, published
@@ -5238,7 +5311,7 @@ async function handleResponses(request, response, requestUrl) {
               onHeaders: () => activity.progress.headers(),
             })
           : fetchObservedUpstream,
-        retries: route ? 0 : undefined,
+        retries: route || (codingPilotEnabled() && exactRouteProbe) ? 0 : undefined,
         canRetry: () => !nativeWsSent && nothingRelayed(response),
         onAttempt: (event) => {
           if (!route) {
@@ -5606,7 +5679,16 @@ async function handleResponses(request, response, requestUrl) {
       const usageObserver = new ResponseUsageTransform(contentType, {
         cumulativeInputUsage,
         grokServiceTier: offersGrokServiceTier(route),
-        onEvent: (payload) => activity.progress.event(payload),
+        onEvent: (event) => {
+          activity.progress.event(event);
+          if (codingPilotEnabled() && route?.slug === FLASH_MODEL) goBilling ??= goBillingFromResponsesEvent(event);
+          if (process.env.CODEX_CODING_ROUTER_TRACE === "1" && diagnostics.codingAutoReason) {
+            const code = event.error?.code ?? event.response?.error?.code;
+            console.error("[coding-auto-stream]", JSON.stringify({
+              type: event.type, code: typeof code === "string" && /^[a-z0-9_]+$/iu.test(code) ? code : undefined,
+            }));
+          }
+        },
         estimatedInputTokens:
           ZERO_INPUT_ESTIMATE && route && !cumulativeInputUsage
             ? estimateInputTokens(routedBody, {
@@ -5876,14 +5958,14 @@ async function handleResponses(request, response, requestUrl) {
       finalStatus = 502;
     } else if (
       (emptyCompletion || preludeLimitRetryable || invalidFunctionCallRetryable) &&
-      (nativeWsSent || (route && usesProviderResponsesWebSocket(route)))
+      ((codingPilotEnabled() && exactRouteProbe) || nativeWsSent || (route && usesProviderResponsesWebSocket(route)))
     ) {
       // The provider may still be generating after a local parser deadline.
       // shortcut: WS-configured generic routes also skip repair on HTTP fallback;
       // carry a trusted per-attempt marker if that distinction becomes necessary.
       emptyCompletionUnrepairable = true;
       clearStagedResponseHead(response);
-      writeEmptyCompletionError(response, "websocket_turn_not_replayed",
+      writeEmptyCompletionError(response, codingPilotEnabled() && exactRouteProbe ? "pilot_turn_not_replayed" : "websocket_turn_not_replayed",
         "The upstream turn ended without usable output. It was not replayed because generation may already have started.");
       finalStatus = 502;
     } else if (emptyCompletion || preludeLimitRetryable || invalidFunctionCallRetryable) {

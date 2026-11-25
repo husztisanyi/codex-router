@@ -1105,6 +1105,12 @@ function normalizeBody(buffer, contentType, route) {
   // Responses request, but legacy aliases are normalized before any provider
   // sees it and the original payload remains available for retries.
   if (provider.protocol === "openai-responses") {
+    if (provider.id === "opencode-go-responses" &&
+      ["deepseek-v4.1-flash", "glm-5.3-flash", "minimax-m3.1-flash"].includes(model.upstreamModel)) {
+      // Go translates these models' Responses requests to Chat Completions.
+      // It rejects Responses stream options even with the full input present.
+      delete payload.stream_options;
+    }
     if (usesDeepSeekResponses(model)) {
       // Codex subagent overrides may supply both spellings. Responses uses
       // the nested effort and must not inherit the Chat thinking parameters.
