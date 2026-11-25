@@ -1106,7 +1106,7 @@ function normalizeBody(buffer, contentType, route) {
   // sees it and the original payload remains available for retries.
   if (provider.protocol === "openai-responses") {
     if (provider.id === "opencode-go-responses" &&
-      ["deepseek-v4.1-flash", "glm-5.3-flash", "minimax-m3.1-flash"].includes(model.upstreamModel)) {
+      ["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3", "minimax-m3.1-flash"].includes(model.upstreamModel)) {
       // Go translates these models' Responses requests to Chat Completions.
       // It rejects Responses stream options even with the full input present.
       delete payload.stream_options;

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { orderWindowsGoPicker } from "./windows-go-picker.mjs";
 
 const [nativePath, secondPath, thirdPath] = process.argv.slice(2);
 const [directPath, outputPath] = thirdPath ? [secondPath, thirdPath] : [undefined, secondPath];
@@ -71,7 +72,15 @@ const auto = {
   use_responses_lite: true,
   availability_nux: null,
 };
-const models = [...natives, deepSeek, auto, routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash")];
+// An in-place rebuild must keep the local models published by Andor's refresher.
+const localModels = fs.existsSync(outputPath)
+  ? JSON.parse(fs.readFileSync(outputPath, "utf8").replace(/^\uFEFF/, "")).models
+    .filter((model) => model.slug.startsWith("andor/"))
+  : [];
+const models = orderWindowsGoPicker([
+  deepSeek, routedEntry("glm-5.3"), routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash"),
+  ...localModels, ...natives, auto,
+]);
 if (new Set(models.map((model) => model.slug)).size !== models.length) {
   throw new Error("Duplicate model slug in the pilot catalog");
 }

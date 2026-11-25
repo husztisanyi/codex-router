@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "models": [{
+    "slug": "opencode-go-responses/glm-5.3",
+    "gatewayModel": "opencode-go-responses-glm-5-3",
+    "upstreamModel": "glm-5.3",
+    "provider": "opencode-go-responses",
+    "listed": false,
+    "displayName": "GLM-5.3 (OpenCode Go)",
+    "description": "GLM-5.3 through OpenCode Go for the Windows coding pilot.",
+    "priority": 39,
+    "defaultEffort": "xhigh",
+    "reasoningLevels": [
+      { "effort": "low", "description": "Quick reasoning" },
+      { "effort": "high", "description": "Deep reasoning" },
+      { "effort": "xhigh", "description": "Maximum reasoning depth on OpenCode Go" }
+    ],
+    "contextWindow": 1000000,
+    "autoCompact": 400000,
+    "inputModalities": ["text"],
+    "searchTool": { "mode": "standalone" },
+    "compHash": "opencode-go-responses-glm-5-3-v1"
+  }]
+}

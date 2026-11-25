@@ -1,0 +1,1 @@
+- Add GLM-5.3 to the Windows OpenCode Go pilot and order its picker with OpenCode Go models first, Andor local models second, and native OpenAI models third.

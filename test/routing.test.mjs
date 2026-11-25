@@ -7419,7 +7419,7 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
       return;
     }
     if (request.url.endsWith("/responses")) {
-      if (["deepseek-v4.1-flash", "glm-5.3-flash", "minimax-m3.1-flash"].includes(body.model) &&
+      if (["deepseek-v4.1-flash", "glm-5.3-flash", "glm-5.3", "minimax-m3.1-flash"].includes(body.model) &&
         body.stream_options !== undefined) {
         json(response, 400, { error: { message: "stream_options: requires a native Responses target" } });
         return;
@@ -7582,6 +7582,7 @@ test("API forwarder opts streamed Chat Completions into usage without changing l
     for (const [gatewayModel, upstreamModel] of [
       ["deepseek-v4-1-flash", "deepseek-v4.1-flash"],
       ["glm-5-3-flash", "glm-5.3-flash"],
+      ["glm-5-3", "glm-5.3"],
       ["minimax-m3-1-flash", "minimax-m3.1-flash"],
     ]) {
       const portable = await fetch(`${base}/v1/responses`, {
