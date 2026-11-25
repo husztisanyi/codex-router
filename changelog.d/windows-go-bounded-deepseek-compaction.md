@@ -1,0 +1,1 @@
+- **Bound large DeepSeek Desktop compaction requests.** The Go route can summarize its typed source catalog instead of replaying large histories verbatim.

@@ -176,6 +176,7 @@ import {
   tokenUsageFromPayload,
 } from "./response-usage.mjs";
 import {
+  COMPACTION_SKIP_HEADROOM,
   isRemoteCompactV2Trigger,
   skippableCompactionTokens,
 } from "./compaction-limit.mjs";
@@ -3077,7 +3078,7 @@ async function summarizeWith(
   aged,
   prepared,
   signal,
-  { searchContract, observation } = {},
+  { searchContract, observation, useSourceCatalog = false } = {},
 ) {
   const compatibleInput = genericResponsesCompatibleInput(
     consoleGoCompatibleInput(
@@ -3105,7 +3106,25 @@ async function summarizeWith(
     route,
     request,
   );
-  const summaryContext = compactionInstructionBoundary(payload, bridged);
+  // Include the vision bridge's text in the same source IDs the checkpoint
+  // validator will see. The full original input remains in the Codex history.
+  if (useSourceCatalog && inputHasImage(providerInput)) {
+    prepared = prepareCompaction(bridged);
+  }
+  const instructionContext = [];
+  if (useSourceCatalog) {
+    let remaining = 64 * 1024;
+    for (let index = bridged.length - 1; index >= 0; index -= 1) {
+      const item = bridged[index];
+      if (!["system", "developer"].includes(item?.role)) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(item), "utf8");
+      if (bytes > remaining) continue;
+      instructionContext.push(item);
+      remaining -= bytes;
+    }
+    instructionContext.reverse();
+  }
+  const summaryContext = compactionInstructionBoundary(payload, useSourceCatalog ? instructionContext : bridged);
   let body = {
     ...payload,
     instructions: summaryContext.instructions,
@@ -3166,7 +3185,7 @@ async function summarizeWith(
     body: serialized,
     signal,
   });
-  return { upstream, bridged, bytes: Buffer.byteLength(serialized, "utf8") };
+  return { upstream, bridged, prepared, bytes: Buffer.byteLength(serialized, "utf8") };
 }
 
 async function summarize(request, payload, route, signal, { allowFailover = true, observation } = {}) {
@@ -3196,6 +3215,12 @@ async function summarize(request, payload, route, signal, { allowFailover = true
   // The summarizer may select source IDs, but only this deterministic pass can
   // decide which source types and machine outcomes enter a kcr2 checkpoint.
   const prepared = prepareCompaction(normalized);
+  // A long portable Go history can fail while the provider is trying to
+  // summarize it. This route can use the bounded, typed source catalog that
+  // already feeds the checkpoint instead of resending the same raw history.
+  const useSourceCatalog = route.slug === "opencode-go-responses/deepseek-v4.1-flash" &&
+    !searchContract.hasSearchHistory &&
+    (estimateInputTokens(JSON.stringify(normalized)) ?? 0) >= route.autoCompact * COMPACTION_SKIP_HEADROOM;
   const agingEnabled = toolResultAgingEnabled();
   // Compaction replays every image the conversation still holds, and it runs
   // exactly when the conversation is at its largest, so it is the request most
@@ -3247,7 +3272,7 @@ async function summarize(request, payload, route, signal, { allowFailover = true
       aged,
       prepared,
       signal,
-      { searchContract, observation },
+      { searchContract, observation, useSourceCatalog: useSourceCatalog && attemptRoute === route },
     );
     if (sent.searchCapabilityChanged) {
       if (attemptRoute === route) throw unsupportedSearchContractError(route.slug);
@@ -3342,7 +3367,7 @@ async function summarize(request, payload, route, signal, { allowFailover = true
       }
       return {
         ok: true,
-        checkpoint: finalizeCheckpoint(answer, prepared),
+        checkpoint: finalizeCheckpoint(answer, sent.prepared),
         input: originalInput,
         usage,
         toolResultAging: aged.stats,
@@ -4930,6 +4955,9 @@ async function handleResponses(request, response, requestUrl) {
     // terminal trigger. Detect the protocol shape before route dispatch so the
     // native path can also preserve the full tool results being summarized.
     const compactV2 = isRemoteCompactV2Trigger(payload);
+    if (route?.slug === "opencode-go-responses/deepseek-v4.1-flash") {
+      diagnostics.requestKind = compactV1 || compactV2 ? "compaction" : "generation";
+    }
     if (route?.provider === "grok-oauth") {
       diagnostics.requestKind = compactV1 || compactV2 ? "compaction" : "generation";
       timing.kind(diagnostics.requestKind);

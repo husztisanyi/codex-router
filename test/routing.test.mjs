@@ -7785,7 +7785,12 @@ test("router strips empty text parts and drops the messages left with nothing", 
 test("DeepSeek Go continues Desktop history with companion and orphan agent outputs", async () => {
   const upstreamRequests = [];
   const upstream = await mockServer(async (request, response) => {
-    upstreamRequests.push(await bodyJson(request));
+    const body = await bodyJson(request);
+    upstreamRequests.push(body);
+    if (Buffer.byteLength(JSON.stringify(body)) > 200_000) {
+      json(response, 400, { error: { code: "context_length_exceeded", message: "context length exceeded" } });
+      return;
+    }
     json(response, 200, {
       id: "resp-desktop-followup",
       object: "response",
@@ -7860,6 +7865,27 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
     ]);
     assert.equal(invalid.status, 400, await invalid.text());
     assert.equal(upstreamRequests.length, 4);
+    const trigger = { type: "compaction_trigger" };
+    const shortCompact = await send([firstInput, assistant, followup, trigger]);
+    assert.equal(shortCompact.status, 200, await shortCompact.text());
+    assert.ok(upstreamRequests.at(-1).input.some((item) => item.content?.[0]?.text === "Say OK"));
+
+    const oldOutput = "old output ".repeat(120_000);
+    const longCompact = await send([
+      firstInput,
+      { ...userMessage("Preserve project boundaries."), role: "developer" },
+      { type: "function_call", call_id: "old-call", name: "lookup", arguments: "{}" },
+      { type: "function_call_output", call_id: "old-call", output: oldOutput },
+      userMessage("Preserve the final user request."),
+      trigger,
+    ]);
+    assert.equal(longCompact.status, 200, await longCompact.clone().text());
+    assert.equal((await longCompact.json()).output[0].type, "compaction");
+    assert.equal(upstreamRequests.length, 6);
+    const bounded = upstreamRequests.at(-1);
+    assert.ok(Buffer.byteLength(JSON.stringify(bounded)) < 200_000);
+    assert.match(JSON.stringify(bounded), /ROUTER SOURCE CATALOG.*Preserve the final user request/u);
+    assert.match(JSON.stringify(bounded), /ROUTER QUOTED INSTRUCTION CONTEXT.*Preserve project boundaries/u);
   } finally {
     await stopChild(router);
     await stopChild(forwarder);
