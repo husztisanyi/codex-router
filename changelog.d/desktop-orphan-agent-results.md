@@ -1,0 +1,1 @@
+- **Keep routed Desktop chats working after Codex-owned standalone agent results.** Named `agent` and `codex_app` outputs without an originating call ID are preserved as readable history, while unknown malformed namespaces remain rejected.

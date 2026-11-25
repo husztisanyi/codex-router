@@ -12,4 +12,6 @@ For an existing pilot with a custom seed template, pass it as the middle argumen
 
 The three manual Go models advertise Desktop-compatible controls. Extra High is forwarded as Max for these routes. DeepSeek defaults to Medium, which DeepSeek maps to its High tier, and also offers Low and Extra High. Auto retains its existing route-specific effort policy.
 
+Desktop may persist named `codex_app` and `agent` tool results without their originating call ID. The router preserves those Codex-owned results as readable conversation history before a strict Responses provider sees them; malformed results from other namespaces still fail closed.
+
 Rollback by restoring the backed-up files and reverting the patch on the local router branch, then restart the router and reopen Desktop. Do not package account catalogs, keys, local settings, chat data or diagnostic logs.

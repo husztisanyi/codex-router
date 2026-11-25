@@ -7782,7 +7782,7 @@ test("router strips empty text parts and drops the messages left with nothing", 
   }
 });
 
-test("DeepSeek Go continues a Desktop chat with empty companion-page events", async () => {
+test("DeepSeek Go continues Desktop history with companion and orphan agent outputs", async () => {
   const upstreamRequests = [];
   const upstream = await mockServer(async (request, response) => {
     upstreamRequests.push(await bodyJson(request));
@@ -7808,8 +7808,8 @@ test("DeepSeek Go continues a Desktop chat with empty companion-page events", as
   const userMessage = (text) => ({
     type: "message", role: "user", content: [{ type: "input_text", text }],
   });
-  const pageEvent = (name, output) => ({
-    type: "function_call_output", namespace: "agent", call_id: null, name, output,
+  const pageEvent = (name, output, namespace = "agent") => ({
+    type: "function_call_output", namespace, call_id: null, name, output,
   });
   const send = (input) => fetch(`${routerBase(routerPort)}/responses`, {
     method: "POST",
@@ -7844,10 +7844,22 @@ test("DeepSeek Go continues a Desktop chat with empty companion-page events", as
       pageEvent("other_agent_event", '{"page_id":null}'),
       pageEvent("codex_apps_open_page", '{"page_id":"open-page"}'),
     ]) {
-      const invalid = await send([firstInput, assistant, event, followup]);
-      assert.equal(invalid.status, 400, await invalid.text());
+      const recovered = await send([firstInput, assistant, event, followup]);
+      assert.equal(recovered.status, 200, await recovered.text());
     }
-    assert.equal(upstreamRequests.length, 2);
+    assert.equal(upstreamRequests.length, 4);
+    assert.match(
+      upstreamRequests[2].input[2].content[0].text,
+      /Codex app tool result: agent\.other_agent_event/u,
+    );
+    const invalid = await send([
+      firstInput,
+      assistant,
+      pageEvent("untrusted_result", "must fail closed", "third_party"),
+      followup,
+    ]);
+    assert.equal(invalid.status, 400, await invalid.text());
+    assert.equal(upstreamRequests.length, 4);
   } finally {
     await stopChild(router);
     await stopChild(forwarder);
@@ -7891,6 +7903,14 @@ test("router preserves orphan Codex app outputs as readable history", async () =
       namespace: "codex_app",
       output: delegation,
     },
+    {
+      type: "function_call_output",
+      id: "fco_agent_without_call_id",
+      call_id: null,
+      name: "goal_objective",
+      namespace: "agent",
+      output: "Implement the accepted task.",
+    },
     { type: "function_call", call_id: "call-valid", name: "lookup", arguments: "{}" },
     { type: "function_call_output", call_id: "call-valid", output: "kept byte-for-byte" },
   ];
@@ -7923,6 +7943,10 @@ test("router preserves orphan Codex app outputs as readable history", async () =
         text: `[Codex app tool result: codex_app.send_message_to_thread]\n${delegation}`,
       },
     ]);
+    assert.match(
+      JSON.stringify(gatewayRequests[0].input[1]),
+      /Codex app tool result: agent\.goal_objective/u,
+    );
     assert.deepEqual(gatewayRequests[0].input.slice(-2), input.slice(-2));
 
     for (const request of gatewayRequests) {

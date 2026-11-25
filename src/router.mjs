@@ -1757,7 +1757,7 @@ function messageItem(text) {
 function normalizeOrphanAppToolOutput(item) {
   if (
     item?.type !== "function_call_output" ||
-    item.namespace !== "codex_app" ||
+    !["codex_app", "agent"].includes(item.namespace) ||
     typeof item.name !== "string" ||
     !item.name ||
     (typeof item.call_id === "string" && item.call_id) ||
@@ -1765,15 +1765,15 @@ function normalizeOrphanAppToolOutput(item) {
   ) {
     return item;
   }
-  // Codex app-server can persist a standalone app-tool result without the
-  // originating call. A synthetic call_id would still have no matching call,
-  // while strict Responses providers reject the original item outright.
-  // Preserve the result as ordinary readable history instead. Scope the
-  // recovery to named codex_app outputs so every other malformed tool item
-  // continues to fail closed at the provider adapter.
+  // Codex app-server can persist a standalone app-tool or Desktop agent result
+  // without the originating call. A synthetic call_id would still have no
+  // matching call, while strict Responses providers reject the original item
+  // outright. Preserve the result as ordinary readable history instead. Scope
+  // the recovery to named Codex-owned namespaces so every other malformed tool
+  // item continues to fail closed at the provider adapter.
   const output =
     typeof item.output === "string" ? item.output : JSON.stringify(item.output);
-  return messageItem(`[Codex app tool result: codex_app.${item.name}]\n${output}`);
+  return messageItem(`[Codex app tool result: ${item.namespace}.${item.name}]\n${output}`);
 }
 
 function isEmptyCompanionPageEvent(item) {
