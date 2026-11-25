@@ -1,0 +1,1 @@
+- **Publish the DeepSeek Flash context limits in the Windows pilot catalog.** The Desktop model entry now inherits the context window and auto-compaction threshold from the Go route.

@@ -51,6 +51,9 @@ const deepSeek = {
   priority: 0,
   default_reasoning_level: deepSeekRoute.default_reasoning_level,
   supported_reasoning_levels: deepSeekRoute.supported_reasoning_levels,
+  context_window: deepSeekRoute.context_window,
+  max_context_window: deepSeekRoute.max_context_window,
+  auto_compact_token_limit: deepSeekRoute.auto_compact_token_limit,
   supports_search_tool: deepSeekRoute.supports_search_tool,
 };
 const auto = {
