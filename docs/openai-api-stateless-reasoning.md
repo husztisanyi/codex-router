@@ -88,9 +88,29 @@ The post-fix Windows usage records show `providerToolCount: 0`,
 five consecutive turns and Terra completed seven consecutive turns through the
 live router.
 
+## Tool-search call history portability
+
+Codex records a client-executed tool search as a `tool_search_call` whose
+`call_id` pairs it with `tool_search_output`, but older portable history can
+carry an `fc_...` ID on the call item. The public OpenAI Responses API validates
+the item-specific prefix and rejects the whole turn with:
+
+```text
+Invalid 'input[N].id': 'fc_...'. Expected an ID that begins with 'tsc'.
+```
+
+For the `openai-api` provider only, the last-hop normalizer now maps that exact
+item's `fc_` prefix to `tsc_`. It preserves the call ID, the paired
+`tool_search_output`, all reasoning content, and every non-tool-search item.
+The repair is independent of `store`, because the invalid item prefix is a
+portable-history contract rather than a persistence issue. Other generic
+Responses providers keep the caller's original ID.
+
 ## Regression evidence
 
 - `node --test --test-timeout=180000 test/generic-routing.test.mjs`: 13/13 pass.
+- The integrated regression reproduces the public API's `tsc_` prefix validation against `tool_search_call` and proves the `openai-api` repair does not leak to another generic Responses provider.
+
 - `npm run check`: v2-agent applications valid, changelog fragments valid,
   syntax checks passed.
 - A compressed Codex request capture decoded 2,646,979 bytes and confirmed the

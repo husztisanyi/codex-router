@@ -359,6 +359,15 @@ test("openai-api stateless replay repairs references and applies only its safe d
   const upstream = await listen(async (request, response) => {
     const body = await requestJson(request);
     upstreamRequests.push({ url: request.url, body });
+    const invalidToolSearch = body.input?.find((item) =>
+      item?.type === "tool_search_call" && !String(item.id || "").startsWith("tsc_"));
+    if (body.model === model.upstreamModel && invalidToolSearch) {
+      json(response, 400, { error: {
+        type: "invalid_request_error",
+        message: `Invalid 'input[0].id': '${invalidToolSearch.id}'. Expected an ID that begins with 'tsc'.`,
+      } });
+      return;
+    }
     json(response, 200, {
       id: "resp_openai_api_stateless",
       object: "response",
@@ -450,6 +459,22 @@ test("openai-api stateless replay repairs references and applies only its safe d
     encrypted_content: "opaque-encrypted-reasoning",
   };
   const bareReference = { type: "item_reference", id: "rs_not_persisted_reference" };
+  const toolSearchCall = {
+    type: "tool_search_call",
+    id: "fc_0a8bc8eb42444d56b392630949d856e4",
+    call_id: "call_tool_search",
+    status: "completed",
+    execution: "client",
+    arguments: { query: "calendar", limit: 8 },
+  };
+  const toolSearchOutput = {
+    type: "tool_search_output",
+    id: "tso_tool_search",
+    call_id: "call_tool_search",
+    status: "completed",
+    execution: "client",
+    tools: [],
+  };
 
   try {
     await waitForForwarder(forwarderPort, forwarder);
@@ -460,7 +485,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
         model: `responses/${model.gatewayModel}`,
         store: false,
         include: ["message.output_text.logprobs"],
-        input: [user, unresolvedReasoning, encryptedReasoning, bareReference, user],
+        input: [user, unresolvedReasoning, encryptedReasoning, toolSearchCall, toolSearchOutput, bareReference, user],
       }),
     });
     const responseBody = await response.json();
@@ -472,9 +497,15 @@ test("openai-api stateless replay repairs references and applies only its safe d
     assert.equal(sent.max_output_tokens, 128000,
       "an omitted Codex output budget must not fall back to a reasoning-only-exhausting API default");
     assert.deepEqual(sent.include, ["message.output_text.logprobs", "reasoning.encrypted_content"]);
-    assert.deepEqual(sent.input, [user, encryptedReasoning, user],
-      "only references that store:false cannot resolve are removed");
+    assert.deepEqual(sent.input, [
+      user,
+      encryptedReasoning,
+      { ...toolSearchCall, id: "tsc_0a8bc8eb42444d56b392630949d856e4" },
+      toolSearchOutput,
+      user,
+    ], "the portable tool-search call ID is canonicalized and unrelated history is preserved");
     assert.match(forwarder.testErrors(), /dropped=2 non-replayable reasoning reference/);
+    assert.match(forwarder.testErrors(), /repaired=1 tool-search call ID prefix/);
 
     const explicitResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
       method: "POST",
@@ -512,13 +543,17 @@ test("openai-api stateless replay repairs references and applies only its safe d
       body: JSON.stringify({
         model: `responses/${model.gatewayModel}`,
         store: true,
-        input: [user],
+        input: [user, toolSearchCall],
       }),
     });
     assert.equal(storedResponse.status, 200, forwarder.testErrors());
     assert.equal(upstreamRequests.length, 4);
     assert.equal(Object.hasOwn(upstreamRequests[3].body, "max_output_tokens"), false,
       "stored OpenAI API requests keep their provider default");
+    assert.equal(upstreamRequests[3].body.input[1].id,
+      "tsc_0a8bc8eb42444d56b392630949d856e4",
+      "the tool-search ID repair is also required when the public API stores the turn");
+
 
     const otherProviderResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
       method: "POST",
@@ -526,13 +561,15 @@ test("openai-api stateless replay repairs references and applies only its safe d
       body: JSON.stringify({
         model: `responses/${otherModel.gatewayModel}`,
         store: false,
-        input: [user],
+        input: [user, toolSearchCall],
       }),
     });
     assert.equal(otherProviderResponse.status, 200, forwarder.testErrors());
     assert.equal(upstreamRequests.length, 5);
     assert.equal(Object.hasOwn(upstreamRequests[4].body, "max_output_tokens"), false,
       "the OpenAI API budget must not leak to another generic Responses provider");
+    assert.equal(upstreamRequests[4].body.input[1].id, toolSearchCall.id,
+      "the tool-search ID repair must not leak to another Responses provider");
 
     const smallModelResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
       method: "POST",

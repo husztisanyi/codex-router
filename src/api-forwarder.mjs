@@ -1054,6 +1054,25 @@ function retainReplayableOpenAIAPIReasoning(input) {
   });
   return { input: dropped > 0 ? retained : input, dropped };
 }
+// Codex records a client-executed tool search as `tool_search_call`, but its
+// transcript ID uses the generic `fc_` function-call prefix. The public OpenAI
+// Responses API validates the item-specific prefix and rejects that portable
+// history before inference with: Expected an ID that begins with 'tsc'. Map only
+// this exact item type; the call_id pairing and every other item stay intact.
+const OPENAI_API_TOOL_SEARCH_CALL_PREFIX = "tsc_";
+
+function repairOpenAIAPIToolSearchCallIds(input) {
+  if (!Array.isArray(input)) return { input, repaired: 0 };
+  let repaired = 0;
+  const next = input.map((item) => {
+    if (item?.type !== "tool_search_call") return item;
+    const id = typeof item.id === "string" ? item.id : "";
+    if (!id.startsWith("fc_")) return item;
+    repaired += 1;
+    return { ...item, id: `${OPENAI_API_TOOL_SEARCH_CALL_PREFIX}${id.slice(3)}` };
+  });
+  return { input: repaired > 0 ? next : input, repaired };
+}
 
 function includeOpenAIAPIEncryptedReasoning(include) {
   if (include === undefined) return [OPENAI_API_STATELESS_REASONING_INCLUDE];
@@ -1230,19 +1249,29 @@ function normalizeBody(buffer, contentType, route) {
     if (provider.generic === true) {
       payload.input = withoutInputMessagePhase(payload.input);
       payload.tools = ensureNamespaceDescriptions(payload.tools);
-      if (provider.id === "openai-api" && payload.store === false) {
-        if (payload.max_output_tokens == null) {
-          const outputBudget = openAIAPIDefaultMaxOutputTokens(model);
-          if (outputBudget !== undefined) payload.max_output_tokens = outputBudget;
-        }
-        const replay = retainReplayableOpenAIAPIReasoning(payload.input);
-        payload.input = replay.input;
-        payload.include = includeOpenAIAPIEncryptedReasoning(payload.include);
-        if (replay.dropped > 0) {
+      if (provider.id === "openai-api") {
+        const toolSearchCalls = repairOpenAIAPIToolSearchCallIds(payload.input);
+        payload.input = toolSearchCalls.input;
+        if (toolSearchCalls.repaired > 0) {
           console.error(
-            `[api-forwarder] model=${model.gatewayModel} dropped=${replay.dropped} ` +
-              "non-replayable reasoning reference(s) for stateless OpenAI API",
+            `[api-forwarder] model=${model.gatewayModel} repaired=${toolSearchCalls.repaired} ` +
+              "tool-search call ID prefix(es) for OpenAI API",
           );
+        }
+        if (payload.store === false) {
+          if (payload.max_output_tokens == null) {
+            const outputBudget = openAIAPIDefaultMaxOutputTokens(model);
+            if (outputBudget !== undefined) payload.max_output_tokens = outputBudget;
+          }
+          const replay = retainReplayableOpenAIAPIReasoning(payload.input);
+          payload.input = replay.input;
+          payload.include = includeOpenAIAPIEncryptedReasoning(payload.include);
+          if (replay.dropped > 0) {
+            console.error(
+              `[api-forwarder] model=${model.gatewayModel} dropped=${replay.dropped} ` +
+                "non-replayable reasoning reference(s) for stateless OpenAI API",
+            );
+          }
         }
       }
     }

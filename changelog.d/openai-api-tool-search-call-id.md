@@ -1,0 +1,1 @@
+- **OpenAI API routing preserves Codex tool-search history across turns.** The public Responses API requires a `tool_search_call` ID beginning with `tsc_`, while older portable Codex history can carry `fc_`. The router now canonicalizes only that item's prefix on the `openai-api` route and preserves the paired output, `call_id`, reasoning, and other providers' IDs.
