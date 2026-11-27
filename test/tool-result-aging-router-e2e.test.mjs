@@ -208,11 +208,38 @@ test("a verified readback unlocks omission of the archived result", async (t) =>
 
   const store = path.join(directory, "retained-tool-results");
   assert.ok(existsSync(store) && readdirSync(store).length >= 1, "the archive must remain readable");
+  assert.ok(existsSync(store) && readdirSync(store).length >= 1, "the archive must remain readable");
+
+  // A second oversized result, pushed out of the protected frontier by four
+  // newer ones, must be omitted without a fresh read if the proof is per
+  // scope rather than per result. That single fact decides the economics.
+  const SECOND_MARKER = "second-evidence-4815";
+  const secondPayload = `HEAD2\n${"second-tool-output-9876543210\n".repeat(1600)}${SECOND_MARKER}\nTAIL2`;
+  const thirdInput = [
+    ...secondInput.slice(0, -1),
+    { type: "function_call", call_id: "old2", name: "exec_command", arguments: "{}" },
+    { type: "function_call_output", call_id: "old2", output: secondPayload },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "Consumed the second output." }] },
+    ...Array.from({ length: 4 }, (_, index) => [
+      { type: "function_call", call_id: `late-${index}`, name: "exec_command", arguments: "{}" },
+      { type: "function_call_output", call_id: `late-${index}`, output: `late-${index}` },
+      { type: "message", role: "assistant", content: [{ type: "output_text", text: `Consumed late ${index}.` }] },
+    ]).flat(),
+    { type: "message", role: "user", content: [{ type: "input_text", text: "Reply with exactly OK." }] },
+  ];
+  const third = await post(thirdInput);
+  const thirdBody = JSON.parse(third);
+  const secondAged = thirdBody.input.find((item) => item?.call_id === "old2" && item.type === "function_call_output");
+  assert.ok(secondAged, "the second oversized result must still be present");
+  assert.ok(secondAged.output.startsWith(COMPACTED), "a proven scope must omit later results without another read");
+  assert.ok(!secondAged.output.includes(PENDING), "no readback should be requested a second time");
   t.diagnostic(JSON.stringify({
     firstKeptPayload: first.includes(MARKER),
     firstAskedForReadback: first.includes(PENDING),
     receiptBytes: Buffer.byteLength(agedItem.output),
     originalBytes: Buffer.byteLength(PAYLOAD),
+    secondReceiptBytes: Buffer.byteLength(secondAged.output),
+    secondNeededRead: secondAged.output.includes(PENDING),
     storeFiles: readdirSync(store).length,
   }));
 });
