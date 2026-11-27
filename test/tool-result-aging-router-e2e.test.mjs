@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -34,8 +34,10 @@ const internal = "synthetic-aging-internal-capability";
 const MARKER = "hidden-evidence-2937";
 const PAYLOAD = `HEAD\n${"deterministic-tool-output-0123456789\n".repeat(1600)}${MARKER}\nTAIL`;
 const COMPACTED = "[Older tool result compacted by Codex Router";
+const PENDING = "[Router archive readback pending]";
 const frame = (event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const tools = [{ type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } }];
 
 async function waitUntil(predicate, children) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
@@ -52,7 +54,7 @@ async function waitUntil(predicate, children) {
   throw new Error("timed out waiting for the isolated router");
 }
 
-test("archives a consumed tool result but the direct-responses relay still forwards it", async (t) => {
+test("a verified readback unlocks omission of the archived result", async (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "aging-e2e-router-"));
   const children = [];
   const servers = [];
@@ -92,11 +94,11 @@ test("archives a consumed tool result but the direct-responses relay still forwa
   });
   servers.push(upstream);
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
-  const base = `http://127.0.0.1:${upstream.address().port}`;
+  const upstreamBase = `http://127.0.0.1:${upstream.address().port}`;
 
   const entry = {
     ...userModelEntry({ providerId: "custom", upstreamId: "synthetic-aging-model", priority: 900 }),
-    endpoint: { baseUrl: `${base}/v1`, protocol: "openai-responses",
+    endpoint: { baseUrl: `${upstreamBase}/v1`, protocol: "openai-responses",
       credential: { file: "TEST_AGING_UPSTREAM_KEY.secret", environment: ["TEST_AGING_UPSTREAM_KEY"] } },
   };
   writeFileSync(path.join(directory, "user-models.json"), JSON.stringify({ version: 1, models: [entry] }));
@@ -149,7 +151,7 @@ test("archives a consumed tool result but the direct-responses relay still forwa
   const endpoint = callerBaseUrl(routerPort, caller);
   await waitUntil(async () => (await fetch(`${endpoint}/models`)).ok, children);
 
-  const input = [
+  const baseInput = [
     { type: "function_call", call_id: "old", name: "exec_command", arguments: "{}" },
     { type: "function_call_output", call_id: "old", output: PAYLOAD },
     { type: "message", role: "assistant", content: [{ type: "output_text", text: "Consumed the old output." }] },
@@ -160,44 +162,57 @@ test("archives a consumed tool result but the direct-responses relay still forwa
     ]).flat(),
     { type: "message", role: "user", content: [{ type: "input_text", text: "Reply with exactly OK." }] },
   ];
-  const response = await fetch(`${endpoint}/responses`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer synthetic-native-credential",
-      "chatgpt-account-id": "synthetic-account" },
-    body: JSON.stringify({ model: entry.slug, stream: true, input,
-      tools: [{ type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } }] }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  await response.text();
-  assert.equal(response.status, 200);
+  const post = async (input) => {
+    const response = await fetch(`${endpoint}/responses`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer synthetic-native-credential",
+        "chatgpt-account-id": "synthetic-account" },
+      body: JSON.stringify({ model: entry.slug, stream: true, input, tools }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    await response.text();
+    assert.equal(response.status, 200);
+    return observed[observed.length - 1];
+  };
 
-  // A second identical turn proves whether aging takes effect once the router
-  // has seen the result consumed in a completed prior turn.
-  const second = await fetch(`${endpoint}/responses`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer synthetic-native-credential",
-      "chatgpt-account-id": "synthetic-account" },
-    body: JSON.stringify({ model: entry.slug, stream: true, input,
-      tools: [{ type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } }] }),
-    signal: AbortSignal.timeout(20_000),
-  });
-  await second.text();
-  assert.equal(observed.length, 2, "two client turns make two upstream calls");
-  const sent = observed[1];
+  const first = await post(baseInput);
+  assert.ok(first.includes(MARKER), "the first turn keeps the full text while no readback is proven");
+  assert.ok(first.includes(PENDING), "the first turn asks for one local readback");
+
+  // Run exactly the readback command the router printed, then return its output
+  // as a tool result in the next turn. That is what a model must do, and the
+  // verified receipt is what unlocks omission.
+  const parsed = JSON.parse(first);
+  const carried = parsed.input.find((item) => typeof item?.output === "string" && item.output.includes(MARKER));
+  assert.ok(carried, "the first request must still carry the original result");
+  const footer = /Read using the local PowerShell: (& [^\n]+)/u.exec(carried.output);
+  assert.ok(footer, "the pending footer must carry a readable command");
+  const command = `${footer[1].trim()} --find '${MARKER}'`;
+  const readbackOutput = execFileSync("powershell.exe", ["-NoProfile", "-Command", command], { encoding: "utf8" });
+  assert.ok(readbackOutput.includes(MARKER), "the archive must return the original text");
+
+  const secondInput = [
+    ...baseInput.slice(0, -1),
+    { type: "function_call", call_id: "read-1", name: "exec_command", arguments: "{}" },
+    { type: "function_call_output", call_id: "read-1", output: readbackOutput },
+    { type: "message", role: "assistant", content: [{ type: "output_text", text: "Read the archive." }] },
+    { type: "message", role: "user", content: [{ type: "input_text", text: "Reply with exactly OK." }] },
+  ];
+  const second = await post(secondInput);
+  assert.ok(second.includes(COMPACTED), "a verified readback must let the router omit the original");
+  const secondBody = JSON.parse(second);
+  const agedItem = secondBody.input.find((item) => item?.call_id === "old" && item.type === "function_call_output");
+  assert.ok(agedItem.output.startsWith(COMPACTED), "the consumed result must be replaced by a receipt");
+  assert.ok(agedItem.output.length < 10000, "the receipt must be far smaller than the 59 KB original");
+  assert.ok(agedItem.output.includes("sha256:"), "the receipt must name the archived digest");
+
   const store = path.join(directory, "retained-tool-results");
-  const files = existsSync(store) ? readdirSync(store) : [];
-
-  // Observed integration gap, recorded rather than asserted away: the router
-  // writes the archive, but the direct-responses provider request still carries
-  // the original payload on both turns. Enabling aging on this transport would
-  // therefore buy no provider-side saving until the relay path uses the aged
-  // input. The todo flips to a plain test once that path is fixed.
-  assert.ok(files.length > 0, "the archive must be written before the relay call");
-  assert.equal(observed.length, 2);
+  assert.ok(existsSync(store) && readdirSync(store).length >= 1, "the archive must remain readable");
   t.diagnostic(JSON.stringify({
-    storeFiles: files.length,
-    firstHasReceipt: observed[0].includes(COMPACTED),
-    secondHasReceipt: sent.includes(COMPACTED),
-    secondHasPayload: sent.includes(MARKER),
+    firstKeptPayload: first.includes(MARKER),
+    firstAskedForReadback: first.includes(PENDING),
+    receiptBytes: Buffer.byteLength(agedItem.output),
+    originalBytes: Buffer.byteLength(PAYLOAD),
+    storeFiles: readdirSync(store).length,
   }));
 });

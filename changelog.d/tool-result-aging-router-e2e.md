@@ -1,0 +1,1 @@
+- **An end-to-end test proves aging only omits after a verified readback.** It runs the real router and API forwarder against a mock provider: the first turn keeps the original and prints the read command, and the turn after a real archive read carries a receipt instead of the payload.
