@@ -390,6 +390,16 @@ test("openai-api stateless replay repairs references and applies only its safe d
     priority: 102,
     metadata: { contextWindow: 65_536, autoCompact: 49_152 },
   });
+  const cappedOpenAIAPIModel = userModelEntry({
+    providerId: "openai-api",
+    upstreamId: "fixture-output-capped",
+    priority: 103,
+    metadata: {
+      contextWindow: 1_050_000,
+      autoCompact: 900_000,
+      maxOutputTokens: 32_000,
+    },
+  });
   writeFileSync(providersFile, `${JSON.stringify({
     version: 1,
     providers: [{
@@ -410,7 +420,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
       enabled: true,
     }],
   }, null, 2)}\n`);
-  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model, otherModel, smallOpenAIAPIModel] }, null, 2)}\n`);
+  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model, otherModel, smallOpenAIAPIModel, cappedOpenAIAPIModel] }, null, 2)}\n`);
   const forwarderPort = await openPort();
   const forwarder = runForwarder({
     MODEL_ROUTER_API_PORT: String(forwarderPort),
@@ -531,6 +541,20 @@ test("openai-api stateless replay repairs references and applies only its safe d
     assert.equal(upstreamRequests.length, 6);
     assert.equal(upstreamRequests[5].body.max_output_tokens, 14_336,
       "the default reserves two thousand tokens below the model's auto-compaction boundary");
+
+    const cappedModelResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${cappedOpenAIAPIModel.gatewayModel}`,
+        store: false,
+        input: [user],
+      }),
+    });
+    assert.equal(cappedModelResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 7);
+    assert.equal(upstreamRequests[6].body.max_output_tokens, 32_000,
+      "a declared model output ceiling must override the larger context-derived budget");
   } finally {
     await stop(forwarder);
     await close(upstream.server);
