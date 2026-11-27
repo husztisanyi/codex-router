@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "macstudio",
+      "displayName": "Mac Studio (helyi Qwen)",
+      "kind": "openai-compatible",
+      "ownedBy": "macstudio",
+      "protocol": "openai-responses",
+      "baseUrl": "http://127.0.0.1:19570/v1",
+      "baseUrlEnv": "MODEL_ROUTER_MACSTUDIO_BASE_URL",
+      "keyless": true,
+      "planNote": "A Mac Studion futo helyi modell a Tailscale-en; a loopback bridge (19570) adja tovabb a Bearer kulccsal."
+    }
+  ]
+}
