@@ -51,6 +51,10 @@ const payloadKb = Number(flagValue("--payload-kb", 200));
 const upstreamPort = Number(flagValue("--upstream-port", 4211));
 // Appends a closing instruction to the USER turn only: a developer message would
 // change the recovery scope hash and re-send the payload.
+if (args.includes("--conditional-hint") && args.includes("--conclude-hint")) {
+  console.error("Pass at most one of --conditional-hint / --conclude-hint.");
+  process.exit(2);
+}
 const hintMode = args.includes("--conditional-hint") ? "conditional" : args.includes("--conclude-hint") ? "naive" : "none";
 const sourceState = path.resolve(
   flagValue("--from-state-dir", process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR || path.join(os.homedir(), ".codex", "codex-router")),
