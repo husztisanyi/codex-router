@@ -1,5 +1,11 @@
 # Model Router installation instructions
 
+## Project continuity
+
+For project context, start with the relevant links in `docs/PROJECT_MEMORY.md`.
+Verify the current source, runtime and authorization before relying on a
+historical handoff; update the existing owning document when needed.
+
 ## Repository maintenance workflow
 
 - Use `$repo-maintainer` for incoming-change adoption decisions and consequential
