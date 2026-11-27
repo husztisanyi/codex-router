@@ -1,4 +1,9 @@
 import fs from "node:fs";
+import {
+  assertWindowsOpenAIAPIRuntimeSizing,
+  hardenWindowsOpenAIAPICatalogEntry,
+} from "./windows-openai-api-catalog.mjs";
+
 import { orderWindowsGoPicker } from "./windows-go-picker.mjs";
 
 const stateDir = process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR;
@@ -83,12 +88,22 @@ const apiModels = MODELS
   .filter((model) => model.provider === "openai-api")
   .map((model) => {
     const native = natives.find((candidate) => candidate.slug === model.upstreamModel);
-    return routedModel(direct, model, native || direct);
+    if (!native) {
+      throw new Error(
+        `The native catalog does not contain ${model.upstreamModel} for ${model.slug}; refusing unverified OpenAI API metadata.`,
+      );
+    }
+    const published = hardenWindowsOpenAIAPICatalogEntry(
+      routedModel(direct, model, native),
+      native,
+    );
+    assertWindowsOpenAIAPIRuntimeSizing(model, published);
+    return published;
   });
-// An in-place rebuild must keep the local models published by Andor's refresher.
+// An in-place rebuild must keep the local models published by the machine refreshers.
 const localModels = fs.existsSync(outputPath)
   ? JSON.parse(fs.readFileSync(outputPath, "utf8").replace(/^\uFEFF/, "")).models
-    .filter((model) => model.slug.startsWith("andor/"))
+    .filter((model) => model.slug.startsWith("andor/") || model.slug.startsWith("macstudio/"))
   : [];
 const models = orderWindowsGoPicker([
   deepSeek, routedEntry("glm-5.3"), routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash"),

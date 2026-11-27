@@ -469,3 +469,13 @@ test("curation metadata preserves a manual-only failover source policy", () => {
   });
   assert.equal(entry.failoverSource, false);
 });
+
+test("curation metadata preserves a verified standalone search capability", () => {
+  const entry = userModelEntry({
+    providerId: "openai-api",
+    upstreamId: "standalone-search-test",
+    priority: 102,
+    metadata: { searchTool: { mode: "standalone" } },
+  });
+  assert.deepEqual(entry.searchTool, { mode: "standalone" });
+});

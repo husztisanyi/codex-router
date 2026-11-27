@@ -19,13 +19,25 @@ function publishedModelSlugs() {
     const parsed = JSON.parse(readFileSync(MERGED_CATALOG_PATH, "utf8"));
     if (!Array.isArray(parsed?.models) || parsed.models.length === 0) return undefined;
     const slugs = new Set();
+    let unresolved = 0;
     for (const model of parsed.models) {
       const slug = typeof model?.slug === "string" ? model.slug.trim() : "";
       if (!slug) return undefined;
       const canonical = MODEL_BY_SLUG.get(slug)?.slug;
-      if (!canonical || slugs.has(canonical)) return undefined;
+      // Named native GPT ids (and native routing aliases) are resolved by Codex
+      // itself and never become router routes, so a well-formed catalog
+      // legitimately mixes resolvable routes with entries this registry cannot
+      // map. Dropping only the unmapped entries still describes the routes the
+      // router really serves; a catalog where *nothing* resolves is drift and
+      // keeps the fail-safe full plan.
+      if (!canonical) {
+        unresolved += 1;
+        continue;
+      }
+      if (slugs.has(canonical)) return undefined;
       slugs.add(canonical);
     }
+    if (slugs.size === 0 && unresolved > 0) return undefined;
     return slugs;
   } catch {
     return undefined;

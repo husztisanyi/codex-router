@@ -65,6 +65,7 @@ const METADATA_FIELDS = new Set([
   "reasoningLevels",
   "defaultEffort",
   "serviceTiers",
+  "searchTool",
   "supportsSearchHistory",
   "supportsReasoningSummaries",
   "defaultReasoningSummary",

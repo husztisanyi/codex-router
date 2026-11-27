@@ -141,6 +141,20 @@ test("empty or malformed published catalogs retain the fail-safe dependency plan
   }
 });
 
+test("a catalog mixing router routes with named native ids keeps the resolvable plan", () => {
+  const parent = apiProvider("fixture-family");
+  const responses = { ...apiProvider("fixture-responses", "openai-responses"),
+    variantOf: parent.id, credential: parent.credential };
+  const options = { providers: [parent, responses], selected: [parent.id],
+    models: [model(parent.id, "chat"), model(responses.id, "direct")],
+    publishedCatalog: { models: [{ slug: "fixture-responses/direct" }, { slug: "gpt-6.2-sol" }] } };
+  // The named native id is Codex's own model, not a router route: health must
+  // count only the published direct route, while installation keeps planning
+  // the selected family (including its chat route).
+  assert.equal(requirements(options, ["--gateway-required"]), "unused");
+  assert.deepEqual(requirements(options), { needsGateway: true, services: ["api", "gateway"] });
+});
+
 test("enabled generic Chat routes override empty built-in selection; disabled ones do not", () => {
   const generic = { id: "fixture-generic", displayName: "Fixture", baseUrl: "https://generic.example.test/v1",
     adapter: "openai-chat", enabled: true, allowPrivate: false,

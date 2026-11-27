@@ -1002,8 +1002,10 @@ const OPENAI_API_STATELESS_REASONING_INCLUDE = "reasoning.encrypted_content";
 // Codex omits `max_output_tokens` for a catalog route it does not know
 // natively. OpenAI's Responses API then applies a model default that can be
 // exhausted entirely by medium-effort reasoning before any visible text or tool
-// call is emitted. Terra and Sol accepted this explicit bound; it also fits
-// above the catalog's 900k auto-compaction threshold within their 1.05M context.
+// call is emitted. Terra and Sol accept an explicit bound. On the Windows
+// compact-tool catalog, the 500k context and 425k auto-compaction boundary
+// derive a 72,952-token output budget. The calculation never uses the router's
+// byte-based input estimate.
 const OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS = 128000;
 const OPENAI_API_OUTPUT_CONTEXT_RESERVE = 2048;
 

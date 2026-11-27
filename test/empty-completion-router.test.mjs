@@ -341,7 +341,10 @@ async function waitForLog(child, pattern) {
 }
 
 async function waitFor(url, child) {
-  const deadline = Date.now() + 5_000;
+  // Windows hosts can take longer than five seconds to cold-start the router
+  // when another repository's test suite shares the machine. Keep the test
+  // bound, but separate normal startup contention from a stalled child.
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`Child exited early (${child.exitCode}): ${child.testErrors()}`);

@@ -400,6 +400,12 @@ test("openai-api stateless replay repairs references and applies only its safe d
       maxOutputTokens: 32_000,
     },
   });
+  const compactWindowsModel = userModelEntry({
+    providerId: "openai-api",
+    upstreamId: "fixture-compact-windows",
+    priority: 104,
+    metadata: { contextWindow: 500_000, autoCompact: 425_000 },
+  });
   writeFileSync(providersFile, `${JSON.stringify({
     version: 1,
     providers: [{
@@ -420,7 +426,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
       enabled: true,
     }],
   }, null, 2)}\n`);
-  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model, otherModel, smallOpenAIAPIModel, cappedOpenAIAPIModel] }, null, 2)}\n`);
+  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model, otherModel, smallOpenAIAPIModel, cappedOpenAIAPIModel, compactWindowsModel] }, null, 2)}\n`);
   const forwarderPort = await openPort();
   const forwarder = runForwarder({
     MODEL_ROUTER_API_PORT: String(forwarderPort),
@@ -555,6 +561,20 @@ test("openai-api stateless replay repairs references and applies only its safe d
     assert.equal(upstreamRequests.length, 7);
     assert.equal(upstreamRequests[6].body.max_output_tokens, 32_000,
       "a declared model output ceiling must override the larger context-derived budget");
+
+    const compactWindowsResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${compactWindowsModel.gatewayModel}`,
+        store: false,
+        input: [user],
+      }),
+    });
+    assert.equal(compactWindowsResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 8);
+    assert.equal(upstreamRequests[7].body.max_output_tokens, 72_952,
+      "the Windows API route reserves output below its declared 500k compaction boundary");
   } finally {
     await stop(forwarder);
     await close(upstream.server);

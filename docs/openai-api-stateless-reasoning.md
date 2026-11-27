@@ -49,14 +49,44 @@ output or a tool call.
 For `openai-api` stateless Responses requests only, the last-hop normalizer now
 treats an omitted or JSON `null` value as missing and derives a safe budget. It
 uses at most 128,000 tokens, respects a discovered model output ceiling, and
-keeps a 2,048-token reserve below the model's auto-compaction boundary. Terra
-therefore receives 128,000 tokens: the published 900,000-token auto-compaction
-threshold leaves enough room inside the 1,050,000-token context. Live probes
-confirmed that Terra accepts 32,768, 65,536, and 128,000. An explicit caller
-value remains unchanged, and `store: true` or another generic provider never
-receives this default. User-model entries may declare their real
-`maxOutputTokens`; that metadata and its route fingerprint now survive
-curation, so a future lower-output API model caps the derived budget correctly.
+keeps a 2,048-token reserve below the model's auto-compaction boundary. Before
+the Desktop tool-surface correction, the pilot advertised a 1,050,000-token
+context and Terra therefore received 128,000 tokens. The current Windows
+catalog uses the native 500,000-token context and a 425,000-token compaction
+threshold, so the same rule derives a 72,952-token budget. That value comes
+from the declared context and compaction boundary, not from
+`estimatedInputTokens`. An explicit caller value remains unchanged, and
+`store: true` or another generic provider never receives this default.
+User-model entries may declare their real `maxOutputTokens`; that metadata and
+its route fingerprint now survive curation, so a future lower-output API model
+caps the derived budget correctly.
+
+## Tool-surface and context-window correction
+
+The preceding `max_output_tokens` error was not caused by a conversation that
+actually contained 500,000 or 836,947 input tokens. On the failing Windows
+request, OpenAI reported no usable input count, so the router substituted its
+byte-based upper-bound estimate. The same usage record showed 50 eager tool
+definitions occupying 2,682,020 bytes. The Mac diagnosis independently found
+49 definitions occupying 2,652,398 bytes and showed that the short user text was
+only a small part of the request.
+
+The Windows catalog builder now takes the native Terra and Sol sizing and tool
+capabilities as its authority. It caps the routed context to 500,000 tokens,
+compacts at 425,000, enables Responses Lite, and keeps standalone search on the
+deferred `tool_search` path. Native capability withdrawal clears stale routed
+flags, and the build fails closed when an expected native route is absent. The
+builder also requires the runtime `user-models.json` sizing to match the
+hardened catalog entry, so the Desktop context and the forwarder output-budget
+calculation cannot migrate independently. This removes the eager MCP schemas
+from every turn while preserving the available tools. Compaction alone would
+not fix the problem because it does not shrink fixed per-request tool schemas.
+
+The post-fix Windows usage records show `providerToolCount: 0`,
+`providerToolSchemaBytes: 0`, positive measured input counts in the
+34,000-42,000 range, and no substituted `estimatedInputTokens`. Sol completed
+five consecutive turns and Terra completed seven consecutive turns through the
+live router.
 
 ## Regression evidence
 
