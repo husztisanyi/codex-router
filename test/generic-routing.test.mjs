@@ -350,6 +350,100 @@ test("a generic Responses gateway receives replayed messages without Codex's pha
   }
 });
 
+test("openai-api stateless replay drops only unresolvable reasoning references and requests encrypted reasoning", async () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "openai-api-stateless-reasoning-"));
+  const providersFile = path.join(directory, "generic-providers.json");
+  const userModelsFile = path.join(directory, "user-models.json");
+  const stateDir = path.join(directory, "state");
+  const upstreamRequests = [];
+  const upstream = await listen(async (request, response) => {
+    const body = await requestJson(request);
+    upstreamRequests.push({ url: request.url, body });
+    json(response, 200, {
+      id: "resp_openai_api_stateless",
+      object: "response",
+      status: "completed",
+      model: body.model,
+      output: [{
+        id: "msg_openai_api_stateless",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "ok", annotations: [] }],
+      }],
+    });
+  });
+  const model = userModelEntry({
+    providerId: "openai-api",
+    upstreamId: "fixture-terra",
+    priority: 100,
+  });
+  writeFileSync(providersFile, `${JSON.stringify({
+    version: 1,
+    providers: [{
+      id: "openai-api",
+      displayName: "OpenAI API",
+      baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+      adapter: "openai-responses",
+      headers: {},
+      allowPrivate: true,
+      enabled: true,
+    }],
+  }, null, 2)}\n`);
+  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model] }, null, 2)}\n`);
+  const forwarderPort = await openPort();
+  const forwarder = runForwarder({
+    MODEL_ROUTER_API_PORT: String(forwarderPort),
+    MODEL_ROUTER_STATE_DIR: stateDir,
+    MODEL_ROUTER_GENERIC_PROVIDERS: providersFile,
+    MODEL_ROUTER_USER_MODELS: userModelsFile,
+  });
+  const user = {
+    type: "message",
+    role: "user",
+    content: [{ type: "input_text", text: "Continue." }],
+  };
+  const unresolvedReasoning = {
+    type: "reasoning",
+    id: "rs_not_persisted",
+    summary: [{ type: "summary_text", text: "previous thought" }],
+  };
+  const encryptedReasoning = {
+    type: "reasoning",
+    id: "rs_encrypted",
+    encrypted_content: "opaque-encrypted-reasoning",
+  };
+  const bareReference = { type: "item_reference", id: "rs_not_persisted_reference" };
+
+  try {
+    await waitForForwarder(forwarderPort, forwarder);
+    const response = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${model.gatewayModel}`,
+        store: false,
+        include: ["message.output_text.logprobs"],
+        input: [user, unresolvedReasoning, encryptedReasoning, bareReference, user],
+      }),
+    });
+    const responseBody = await response.json();
+    assert.equal(response.status, 200,
+      `${forwarder.testErrors()} ${JSON.stringify(responseBody)}`);
+    assert.equal(upstreamRequests.length, 1);
+    const sent = upstreamRequests[0].body;
+    assert.equal(sent.store, false);
+    assert.deepEqual(sent.include, ["message.output_text.logprobs", "reasoning.encrypted_content"]);
+    assert.deepEqual(sent.input, [user, encryptedReasoning, user],
+      "only references that store:false cannot resolve are removed");
+    assert.match(forwarder.testErrors(), /dropped=2 non-replayable reasoning reference/);
+  } finally {
+    await stop(forwarder);
+    await close(upstream.server);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a generic Responses gateway repairs empty namespace descriptions for strict validators", async () => {
   // From a real strict generic Responses deployment (Azure OpenAI /openai/v1
   // via a generic `openai-responses` provider): Codex serializes some harness

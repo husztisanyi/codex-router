@@ -998,6 +998,44 @@ function stripEmptyTools(payload) {
   return changed;
 }
 
+const OPENAI_API_STATELESS_REASONING_INCLUDE = "reasoning.encrypted_content";
+
+// OpenAI's public Responses API does not resolve an `rs_...` item from a
+// previous turn when that turn used `store: false`. Codex can still replay the
+// item ID as part of a full conversation, which ChatGPT's backend tolerates but
+// the public API rejects with a 404. Keep encrypted reasoning, because that is
+// the replayable continuation token in stateless mode; remove only references
+// that cannot be resolved. Also request the encrypted form for future turns so
+// this repair does not have to discard each turn's reasoning again.
+function retainReplayableOpenAIAPIReasoning(input) {
+  if (!Array.isArray(input)) return { input, dropped: 0 };
+  let dropped = 0;
+  const retained = input.filter((item) => {
+    const id = typeof item?.id === "string" ? item.id : "";
+    const encrypted = typeof item?.encrypted_content === "string"
+      ? item.encrypted_content.length > 0
+      : false;
+    const unreplayableReference =
+      item?.type === "item_reference" && id.startsWith("rs_");
+    const unreplayableReasoning =
+      item?.type === "reasoning" && id.startsWith("rs_") && !encrypted;
+    if (unreplayableReference || unreplayableReasoning) {
+      dropped += 1;
+      return false;
+    }
+    return true;
+  });
+  return { input: dropped > 0 ? retained : input, dropped };
+}
+
+function includeOpenAIAPIEncryptedReasoning(include) {
+  if (include === undefined) return [OPENAI_API_STATELESS_REASONING_INCLUDE];
+  if (!Array.isArray(include) || include.includes(OPENAI_API_STATELESS_REASONING_INCLUDE)) {
+    return include;
+  }
+  return [...include, OPENAI_API_STATELESS_REASONING_INCLUDE];
+}
+
 function normalizeBody(buffer, contentType, route) {
   if (!buffer.length || !String(contentType || "").includes("application/json")) {
     const error = new Error("API-provider requests require a JSON body.");
@@ -1165,6 +1203,17 @@ function normalizeBody(buffer, contentType, route) {
     if (provider.generic === true) {
       payload.input = withoutInputMessagePhase(payload.input);
       payload.tools = ensureNamespaceDescriptions(payload.tools);
+      if (provider.id === "openai-api" && payload.store === false) {
+        const replay = retainReplayableOpenAIAPIReasoning(payload.input);
+        payload.input = replay.input;
+        payload.include = includeOpenAIAPIEncryptedReasoning(payload.include);
+        if (replay.dropped > 0) {
+          console.error(
+            `[api-forwarder] model=${model.gatewayModel} dropped=${replay.dropped} ` +
+              "non-replayable reasoning reference(s) for stateless OpenAI API",
+          );
+        }
+      }
     }
   }
 
