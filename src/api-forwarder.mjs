@@ -999,6 +999,12 @@ function stripEmptyTools(payload) {
 }
 
 const OPENAI_API_STATELESS_REASONING_INCLUDE = "reasoning.encrypted_content";
+// Codex omits `max_output_tokens` for a catalog route it does not know
+// natively. OpenAI's Responses API then applies a model default that can be
+// exhausted entirely by medium-effort reasoning before any visible text or tool
+// call is emitted. Terra and Sol accepted this explicit bound; it also fits
+// above the catalog's 900k auto-compaction threshold within their 1.05M context.
+const OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS = 128000;
 
 // OpenAI's public Responses API does not resolve an `rs_...` item from a
 // previous turn when that turn used `store: false`. Codex can still replay the
@@ -1204,6 +1210,9 @@ function normalizeBody(buffer, contentType, route) {
       payload.input = withoutInputMessagePhase(payload.input);
       payload.tools = ensureNamespaceDescriptions(payload.tools);
       if (provider.id === "openai-api" && payload.store === false) {
+        if (payload.max_output_tokens === undefined) {
+          payload.max_output_tokens = OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS;
+        }
         const replay = retainReplayableOpenAIAPIReasoning(payload.input);
         payload.input = replay.input;
         payload.include = includeOpenAIAPIEncryptedReasoning(payload.include);

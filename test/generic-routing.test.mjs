@@ -433,10 +433,27 @@ test("openai-api stateless replay drops only unresolvable reasoning references a
     assert.equal(upstreamRequests.length, 1);
     const sent = upstreamRequests[0].body;
     assert.equal(sent.store, false);
+    assert.equal(sent.max_output_tokens, 128000,
+      "an omitted Codex output budget must not fall back to a reasoning-only-exhausting API default");
     assert.deepEqual(sent.include, ["message.output_text.logprobs", "reasoning.encrypted_content"]);
     assert.deepEqual(sent.input, [user, encryptedReasoning, user],
       "only references that store:false cannot resolve are removed");
     assert.match(forwarder.testErrors(), /dropped=2 non-replayable reasoning reference/);
+
+    const explicitResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${model.gatewayModel}`,
+        store: false,
+        max_output_tokens: 4096,
+        input: [user],
+      }),
+    });
+    assert.equal(explicitResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 2);
+    assert.equal(upstreamRequests[1].body.max_output_tokens, 4096,
+      "an explicit caller output limit must be preserved");
   } finally {
     await stop(forwarder);
     await close(upstream.server);
