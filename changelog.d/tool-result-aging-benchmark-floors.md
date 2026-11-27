@@ -1,0 +1,1 @@
+- **The tool-result aging benchmarks accept a floor and report cached input.** Both scripts take `--min-bytes` (8192–32768) so every candidate floor can be replayed on identical input, the rollout replay writes `--json`, and the live A/B reports provider cached input tokens and can read launcher-managed caller and internal keys from the environment.

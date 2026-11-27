@@ -20,6 +20,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const modelIndex = args.indexOf("--model");
 const model = modelIndex === -1 ? "grok-oauth/grok-4.6" : args[modelIndex + 1];
+const floorIndex = args.indexOf("--min-bytes");
+const minBytes = floorIndex === -1 ? undefined : Number(args[floorIndex + 1]);
+if (minBytes !== undefined && (!Number.isInteger(minBytes) || minBytes < 8192 || minBytes > 32768)) {
+  console.error("--min-bytes must be an integer between 8192 and 32768.");
+  process.exit(2);
+}
 
 if (!args.includes("--yes")) {
   console.error(
@@ -31,8 +37,17 @@ if (!args.includes("--yes")) {
   console.error("--model requires a routed model slug.");
   process.exitCode = 2;
 } else {
-  const internalSecret = readFileSync(INTERNAL_SECRET_PATH, "utf8").trim();
-  const callerSecret = readFileSync(CALLER_SECRET_PATH, "utf8").trim();
+  const readSecret = (secretPath, envName) => {
+    try {
+      return readFileSync(secretPath, "utf8").trim();
+    } catch (error) {
+      const fromEnvironment = process.env[envName];
+      if (!fromEnvironment) throw error;
+      return fromEnvironment.trim();
+    }
+  };
+  const internalSecret = readSecret(INTERNAL_SECRET_PATH, "CODEX_ROUTER_INTERNAL_KEY");
+  const callerSecret = readSecret(CALLER_SECRET_PATH, "CODEX_ROUTER_CALLER_KEY");
   const large = `BEGIN_PROOF\n${"deterministic-tool-output-0123456789\n".repeat(1_800)}END_PROOF`;
   const input = [
     { type: "function_call", call_id: "old-proof", name: "exec_command", arguments: "{}" },
@@ -51,7 +66,10 @@ if (!args.includes("--yes")) {
     os.tmpdir(),
     `codex-router-tool-result-aging-benchmark-${randomUUID()}.json`,
   );
-  writeFileSync(enabledStatePath, `${JSON.stringify({ version: 1, enabled: true })}\n`, {
+  const stateBody = minBytes === undefined
+    ? { version: 1, enabled: true }
+    : { version: 1, enabled: true, modelMinBytes: { [model]: minBytes } };
+  writeFileSync(enabledStatePath, `${JSON.stringify(stateBody)}\n`, {
     encoding: "utf8",
     mode: 0o600,
   });
@@ -141,6 +159,10 @@ if (!args.includes("--yes")) {
         label,
         status: response.status,
         providerInputTokens: inputTokens,
+        providerCachedInputTokens:
+          payload?.usage?.input_tokens_details?.cached_tokens ??
+          payload?.usage?.cached_input_tokens ??
+          null,
         providerOutputTokens: payload?.usage?.output_tokens ?? null,
         responseText:
           payload?.output
@@ -166,6 +188,7 @@ if (!args.includes("--yes")) {
         {
           evidence: "provider-reported live A/B",
           model,
+          minBytes: minBytes ?? 32768,
           identicalRequestBodySha256: createHash("sha256").update(bodyJson).digest("hex"),
           requestBodyBytes: Buffer.byteLength(bodyJson),
           largeToolResultBytes: Buffer.byteLength(large),
