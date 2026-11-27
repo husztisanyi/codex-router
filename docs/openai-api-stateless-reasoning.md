@@ -37,11 +37,31 @@ normalizer now:
 The transformation is provider-scoped and runs after model resolution, before
 the upstream transport. It is implemented in `src/api-forwarder.mjs`.
 
+## Output-budget follow-up
+
+A separate large-history failure returned `incomplete_details.reason:
+max_output_tokens` for Terra Medium. A local capture endpoint proved that Codex
+sent `max_output_tokens: null` for this catalog route. The public API therefore
+used a lower model default, which medium-effort reasoning could exhaust before
+emitting visible output or a tool call.
+
+For `openai-api` stateless Responses requests only, the last-hop normalizer now
+supplies `max_output_tokens: 128000` when the caller omitted the field. The
+value is defensible for the published 900,000-token auto-compaction threshold
+inside the 1,050,000-token context window, and live probes confirmed that Terra
+accepts 32,768, 65,536, and 128,000. An explicit caller value remains unchanged.
+
 ## Regression evidence
 
 - `node --test --test-timeout=180000 test/generic-routing.test.mjs`: 13/13 pass.
 - `npm run check`: v2-agent applications valid, changelog fragments valid,
   syntax checks passed.
+- A compressed Codex request capture decoded 2,646,979 bytes and confirmed the
+  catalog route sends no explicit `max_output_tokens`.
+- Live Terra Medium requests accepted output limits of 32,768, 65,536, and
+  128,000.
+- After restart, a Terra Medium request that omitted the output limit completed
+  with HTTP 200 and `OK`.
 - Isolated real OpenAI API request on the `openai-api` provider: HTTP 200,
   status `completed`, output `OK`, and the drop log present.
 - Live request through `http://127.0.0.1:4202` using
@@ -54,5 +74,6 @@ the upstream transport. It is implemented in `src/api-forwarder.mjs`.
 ## Proven boundary
 
 `IMPLEMENTATION_PASS`, `INTEGRATION_PASS`, `LIVE_E2E_PASS`, and
-`RESTART_RECOVERY_PASS` are demonstrated for this repair. The implementation
-commit is `e6fc6707f66eececaae88d4a9c96806d4804843f`.
+`RESTART_RECOVERY_PASS` are demonstrated for this repair. The primary
+implementation commit is `e6fc6707f66eececaae88d4a9c96806d4804843f`; the
+output-budget follow-up is `1bcd9e803e687bb24aba982a71f01e6b60dfcbcf`.
