@@ -262,6 +262,7 @@ test("fingerprints detect additions, endpoint rebinding, protocol, profile, guar
     { defaultEffort: "high" },
     { reasoningLevels: [{ effort: "high", description: "Fixture high" }] },
     { contextWindow: 262144, autoCompact: 220000 },
+    { maxOutputTokens: 32000 },
     { inputModalities: ["text"] },
     { supportedEndpoints: ["/responses", "/embeddings"] },
     { supportsParallelToolCalls: true, experimentalSupportedTools: ["fixture-tool"] },

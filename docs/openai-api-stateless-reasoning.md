@@ -54,7 +54,9 @@ therefore receives 128,000 tokens: the published 900,000-token auto-compaction
 threshold leaves enough room inside the 1,050,000-token context. Live probes
 confirmed that Terra accepts 32,768, 65,536, and 128,000. An explicit caller
 value remains unchanged, and `store: true` or another generic provider never
-receives this default.
+receives this default. User-model entries may declare their real
+`maxOutputTokens`; that metadata and its route fingerprint now survive
+curation, so a future lower-output API model caps the derived budget correctly.
 
 ## Regression evidence
 

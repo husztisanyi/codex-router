@@ -60,6 +60,7 @@ const METADATA_FIELDS = new Set([
   "description",
   "contextWindow",
   "autoCompact",
+  "maxOutputTokens",
   "inputModalities",
   "reasoningLevels",
   "defaultEffort",

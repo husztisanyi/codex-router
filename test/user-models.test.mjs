@@ -62,6 +62,7 @@ test("curation metadata can set sizing and the effort ladder", () => {
     metadata: {
       contextWindow: 262144,
       autoCompact: 222822,
+      maxOutputTokens: 32000,
       inputModalities: ["text", "image"],
       reasoningLevels: [
         { effort: "low", description: "Quick reasoning" },
@@ -76,6 +77,7 @@ test("curation metadata can set sizing and the effort ladder", () => {
     },
   });
   assert.equal(entry.contextWindow, 262144);
+  assert.equal(entry.maxOutputTokens, 32000);
   assert.deepEqual(entry.inputModalities, ["text", "image"]);
   assert.equal(entry.reasoningLevels.length, 3);
   assert.equal(entry.defaultEffort, "medium");

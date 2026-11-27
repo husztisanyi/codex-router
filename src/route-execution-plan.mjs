@@ -15,7 +15,7 @@ const OAUTH_SERVICES = new Map([
 const MODEL_FIELDS = [
   "slug", "gatewayModel", "upstreamModel", "provider", "adapter", "vertexPublisher",
   "listed", "displayName", "description", "priority", "compHash", "contextWindow",
-  "autoCompact", "inputModalities", "defaultEffort", "supportedEndpoints",
+  "autoCompact", "maxOutputTokens", "inputModalities", "defaultEffort", "supportedEndpoints",
   "requestProfile", "behaviorTemplate", "instructionOverlay", "reasoningTagPolicy",
   "requiresTrailingUserTurn", "goalContinuationGuard", "repetitionGuard",
   "toolSchemaRecursion", "multiAgentVersion", "supportsReasoningSummaries",
