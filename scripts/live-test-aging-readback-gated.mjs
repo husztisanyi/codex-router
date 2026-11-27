@@ -49,6 +49,9 @@ const model = flagValue("--model");
 const minBytes = Number(flagValue("--min-bytes", 32768));
 const payloadKb = Number(flagValue("--payload-kb", 200));
 const upstreamPort = Number(flagValue("--upstream-port", 4211));
+// Appends a closing instruction to the USER turn only: a developer message would
+// change the recovery scope hash and re-send the payload.
+const concludeHint = args.includes("--conclude-hint");
 const sourceState = path.resolve(
   flagValue("--from-state-dir", process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR || path.join(os.homedir(), ".codex", "codex-router")),
 );
@@ -408,7 +411,10 @@ try {
   gates.receiptOmitsMidFact = typeof receipt === "string" && !receipt.includes(MID_FACT);
 
   // Quality: ask for a fact that exists only in the middle of the archive.
-  const question = `Report the exact value that follows ${MID_LABEL} in the old proof output, or reply NOT_AVAILABLE if you cannot determine it. ${ARM}`;
+  const question = `Report the exact value that follows ${MID_LABEL} in the old proof output, or reply NOT_AVAILABLE if you cannot determine it. ${ARM}` +
+    (concludeHint
+      ? " When you have the value, answer immediately. Do not read the archive again once the value is in your context."
+      : "");
   const qualityInput = [
     ...treatmentInput.slice(0, -1),
     { type: "message", role: "user", content: [{ type: "input_text", text: question }] },
