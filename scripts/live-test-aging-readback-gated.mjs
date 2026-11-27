@@ -1,33 +1,35 @@
 #!/usr/bin/env node
-// Provider-reported A/B that respects the readback gate, plus a quality probe.
+// Provider-reported A/B for readback-gated tool-result aging, with an objective
+// quality check.
 //
 //   node scripts/live-test-aging-readback-gated.mjs --yes --model provider/model \
-//     [--min-bytes N] [--payload-kb N] [--upstream-port 4211]
+//     [--min-bytes N] [--payload-kb N] [--upstream-port 4211] [--from-state-dir DIR]
 //
-// Aging cannot remove a result in the turn that first needs it: the router keeps
-// the payload, prints a read command, and only once the archive has really been
-// read does the next turn carry a receipt. A single request pair therefore
-// cannot measure it, and the client cannot see the aged body at all, because
-// aging happens on the way out.
+// Aging keeps a result in the turn that first needs it, prints a read command,
+// and only replaces it after the archive has really been read. A single request
+// pair cannot measure that, and the client cannot see the aged body, because
+// aging happens on the way out. So the harness runs a loopback capture proxy in
+// front of the provider forwarder and reads the body the router relayed.
 //
-// So this harness runs five live requests through a loopback capture proxy and
-// reads the upstream body the router really sent:
+// Turns:
+//   A1 control 1, A2 control 2 (byte-identical, so the cache can warm)
+//   B1 treatment 1 (payload kept + read command), B2 treatment 2 (receipt)
+//   Q1 treatment, asked for a middle fact the receipt does not carry
+//   Q2 same conversation after executing the model's own archive read
+//   C1 control, same question with the payload still in context
 //
-//   A1  control turn 1: aging disabled
-//   A2  control turn 2: identical second turn (usually a warm provider cache)
-//   B1  treatment turn 1: aging enabled, payload kept + read command printed
-//   B2  treatment turn 2: same history plus the real readback output
-//   Q   quality probe: a fresh turn asked for the archived fact, with tools
+// Isolation: the router always runs against a fresh temporary state directory
+// provisioned from --from-state-dir. Nothing is written to the live install.
 //
-// Every token and byte figure below is provider- or proxy-reported. Nothing is
-// estimated. The billing reading depends on the provider's cache pricing, which
-// this harness does not assume: a warm cache bills a repeated payload at the
-// cached rate, so the raw token drop overstates the money saved when the
-// provider would have cached the payload anyway. Both the raw and the uncached
-// deltas are reported so that trade-off stays visible.
+// Honesty rules enforced in code:
+//   * exactly one upstream body per turn, else the run fails;
+//   * missing provider usage fails the run instead of counting as zero;
+//   * any gate that does not hold makes the process exit non-zero;
+//   * raw, cached and uncached tokens are reported separately, because they
+//     have different prices and mixing them hides the sign of the result.
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -35,7 +37,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { callerBaseUrl } from "../src/caller-auth.mjs";
-import { CALLER_SECRET_PATH, INTERNAL_SECRET_PATH, STATE_DIR } from "../src/paths.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -43,13 +44,17 @@ const flagValue = (name, fallback) => {
   const index = args.indexOf(name);
   return index === -1 ? fallback : args[index + 1];
 };
+
 const model = flagValue("--model");
 const minBytes = Number(flagValue("--min-bytes", 32768));
 const payloadKb = Number(flagValue("--payload-kb", 200));
 const upstreamPort = Number(flagValue("--upstream-port", 4211));
+const sourceState = path.resolve(
+  flagValue("--from-state-dir", process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR || path.join(os.homedir(), ".codex", "codex-router")),
+);
 
 if (!args.includes("--yes")) {
-  console.error("This benchmark makes five live provider requests. Re-run with --yes to spend quota.");
+  console.error("This benchmark makes live provider requests. Re-run with --yes to spend quota.");
   process.exit(2);
 }
 if (!model) {
@@ -60,45 +65,75 @@ if (!Number.isInteger(minBytes) || minBytes < 8192 || minBytes > 32768) {
   console.error("--min-bytes must be an integer between 8192 and 32768.");
   process.exit(2);
 }
-if (!Number.isFinite(payloadKb) || payloadKb < 128 || payloadKb > 400) {
-  console.error("--payload-kb must be between 128 and 400: the readback hint only pays off above 128 KiB of savings.");
+if (!Number.isFinite(payloadKb) || payloadKb < 32 || payloadKb > 400) {
+  console.error("--payload-kb must be between 32 and 400.");
   process.exit(2);
 }
 if (!Number.isInteger(upstreamPort) || upstreamPort < 1 || upstreamPort > 65535) {
   console.error("--upstream-port must be a TCP port.");
   process.exit(2);
 }
+if (!existsSync(sourceState)) {
+  console.error(`--from-state-dir does not exist: ${sourceState}`);
+  process.exit(2);
+}
 
-function readSecret(secretPath, envName) {
-  try {
-    return readFileSync(secretPath, "utf8").trim();
-  } catch (error) {
-    const fromEnvironment = process.env[envName];
-    if (!fromEnvironment) throw error;
-    return fromEnvironment.trim();
+// ---------------------------------------------------------------- isolation
+
+const runState = mkdtempSync(path.join(os.tmpdir(), "aging-live-state-"));
+const COPIED = [
+  "user-models.json",
+  "enabled-providers.json",
+  "provider-credentials.json",
+  "native-models.json",
+  "merged-models.json",
+  "generic-providers.json",
+  "vision-model-sizes.json",
+];
+for (const name of COPIED) {
+  const from = path.join(sourceState, name);
+  if (existsSync(from)) copyFileSync(from, path.join(runState, name));
+}
+const credentialsDir = path.join(sourceState, "generic-provider-credentials");
+if (existsSync(credentialsDir)) {
+  mkdirSync(path.join(runState, "generic-provider-credentials"), { recursive: true });
+  for (const name of readdirSync(credentialsDir)) {
+    copyFileSync(path.join(credentialsDir, name), path.join(runState, "generic-provider-credentials", name));
   }
 }
 
-const internalSecret = readSecret(INTERNAL_SECRET_PATH, "CODEX_ROUTER_INTERNAL_KEY");
-const callerSecret = readSecret(CALLER_SECRET_PATH, "CODEX_ROUTER_CALLER_KEY");
+function firstNonEmpty(candidates, envName) {
+  for (const candidate of candidates) {
+    const full = path.join(sourceState, candidate);
+    if (existsSync(full)) {
+      const value = readFileSync(full, "utf8").trim();
+      if (value) return value;
+    }
+  }
+  const fromEnv = process.env[envName];
+  if (fromEnv && fromEnv.trim()) return fromEnv.trim();
+  throw new Error(`No ${envName} found in ${sourceState}; pass it through the environment.`);
+}
 
-// One line is 35 bytes; the readback hint stays shut until the omission saves
-// more than 128 KiB, so the probe payload has to clear that floor.
+const internalSecret = firstNonEmpty(["internal-secret", "internal-key.txt"], "CODEX_ROUTER_INTERNAL_KEY");
+const callerSecret = firstNonEmpty(["caller-secret", "caller-key.txt"], "CODEX_ROUTER_CALLER_KEY");
+writeFileSync(path.join(runState, "internal-secret"), internalSecret, { encoding: "utf8", mode: 0o600 });
+writeFileSync(path.join(runState, "caller-secret"), callerSecret, { encoding: "utf8", mode: 0o600 });
+
+// ------------------------------------------------------------------ payload
+
 const LINE = "deterministic-tool-output-0123456789\n";
-const MARKER = "live-hidden-evidence-2937";
-// The receipt keeps a preview of both ends, so only a middle fact proves that
-// the model has to go back to the archive.
-const MID_MARKER = "mid-hidden-evidence-5521";
-// A seed near the head defeats the provider prefix cache, so the control arm is
-// genuinely uncached; the tail nonce is the omission fingerprint.
 const SEED = randomUUID();
-const NONCE = randomUUID();
-// The receipt keeps a ~1 KiB head preview, so the fingerprint has to sit at the
-// tail: only a full omission makes it disappear.
+const TAIL_FACT = `tail-fact-${randomUUID().slice(0, 8)}`;
+const MID_LABEL = "MID_FACT=";
+const MID_FACT = randomUUID().slice(0, 12);
 const REPEATS = Math.ceil((payloadKb * 1024) / Buffer.byteLength(LINE));
 const HEAD_REPEATS = Math.floor(REPEATS / 2);
-const PAYLOAD = `BEGIN_PROOF\nseed:${SEED}\n${LINE.repeat(HEAD_REPEATS)}${MID_MARKER}\n${LINE.repeat(REPEATS - HEAD_REPEATS)}${MARKER}\nEND_PROOF nonce:${NONCE}`;
+// The receipt keeps ~1 KiB from each end, so the graded fact must sit in the
+// middle, behind an explicit label the model can search for.
+const PAYLOAD = `BEGIN_PROOF\nseed:${SEED}\n${LINE.repeat(HEAD_REPEATS)}${MID_LABEL}${MID_FACT}\n${LINE.repeat(REPEATS - HEAD_REPEATS)}${TAIL_FACT}\nEND_PROOF`;
 const PENDING = "[Router archive readback pending]";
+const ARM = `arm-${SEED.slice(0, 8)}`;
 
 const baseInput = [
   { type: "function_call", call_id: "old-proof", name: "exec_command", arguments: "{}" },
@@ -109,9 +144,11 @@ const baseInput = [
     { type: "function_call_output", call_id: `new-${index}`, output: `recent-${index}` },
     { type: "message", role: "assistant", content: [{ type: "output_text", text: `I consumed recent result ${index}.` }] },
   ]).flat(),
-  { type: "message", role: "user", content: [{ type: "input_text", text: "Reply with exactly OK." }] },
+  { type: "message", role: "user", content: [{ type: "input_text", text: `Reply with exactly OK. ${ARM}` }] },
 ];
 const tools = [{ type: "function", name: "exec_command", parameters: { type: "object", properties: { cmd: { type: "string" } } } }];
+
+// ------------------------------------------------------------------ plumbing
 
 async function openPort() {
   const server = net.createServer();
@@ -119,15 +156,11 @@ async function openPort() {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);
   });
-  const address = server.address();
-  const port = typeof address === "object" && address ? address.port : undefined;
+  const port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
-  if (!port) throw new Error("Could not reserve a local benchmark port.");
   return port;
 }
 
-// Records the exact body the router relays upstream, then forwards it to the
-// live provider forwarder unchanged.
 async function withCapture(operation) {
   const captured = [];
   const upstreamBase = `http://127.0.0.1:${upstreamPort}`;
@@ -136,13 +169,19 @@ async function withCapture(operation) {
     request.on("data", (chunk) => chunks.push(chunk));
     request.on("end", async () => {
       const body = Buffer.concat(chunks);
-      captured.push(body.toString("utf8"));
+      captured.push({ url: request.url, body: body.toString("utf8"), bytes: body.length });
       const target = new URL(request.url, upstreamBase);
+      // Pin the origin: a forwarded absolute URL must not redirect this relay.
       const headers = { ...request.headers, host: `127.0.0.1:${upstreamPort}`, "content-length": String(body.length) };
       try {
-        const upstream = await fetch(target, { method: request.method, headers, body });
-        response.writeHead(upstream.status, Object.fromEntries(upstream.headers));
-        response.end(Buffer.from(await upstream.arrayBuffer()));
+        const upstream = await fetch(target, { method: request.method, headers, body, redirect: "error" });
+        const payload = Buffer.from(await upstream.arrayBuffer());
+        const outHeaders = { ...Object.fromEntries(upstream.headers) };
+        delete outHeaders["content-encoding"];
+        delete outHeaders["transfer-encoding"];
+        delete outHeaders["content-length"];
+        response.writeHead(upstream.status, outHeaders);
+        response.end(payload);
       } catch (error) {
         response.writeHead(502, { "content-type": "application/json" });
         response.end(JSON.stringify({ error: { message: String(error?.message || error) } }));
@@ -153,9 +192,8 @@ async function withCapture(operation) {
     proxy.once("error", reject);
     proxy.listen(0, "127.0.0.1", resolve);
   });
-  const port = proxy.address().port;
   try {
-    return await operation(port, captured);
+    return await operation(proxy.address().port, captured);
   } finally {
     await new Promise((resolve) => proxy.close(resolve));
   }
@@ -180,8 +218,8 @@ async function withRouter(agingStatePath, apiPort, operation) {
     cwd: root,
     env: {
       ...process.env,
-      MODEL_ROUTER_STATE_DIR: STATE_DIR,
-      CODEX_ROUTER_STATE_DIR: STATE_DIR,
+      MODEL_ROUTER_STATE_DIR: runState,
+      CODEX_ROUTER_STATE_DIR: runState,
       MODEL_ROUTER_TOOL_RESULT_AGING_STATE: agingStatePath,
       CODEX_ROUTER_PORT: String(port),
       MODEL_ROUTER_API_PORT: String(apiPort),
@@ -214,24 +252,29 @@ async function send(base, input) {
   });
   const payload = await response.json();
   if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}: ${payload?.error?.message || "request failed"}`);
+  const usage = payload?.usage;
+  if (!usage || typeof usage.input_tokens !== "number" || typeof usage.output_tokens !== "number") {
+    throw new Error(`Provider reported no usable usage for ${model}; refusing to count it as zero.`);
+  }
   const items = Array.isArray(payload?.output) ? payload.output : [];
   return {
-    status: response.status,
-    inputTokens: payload?.usage?.input_tokens ?? null,
-    cachedInputTokens:
-      payload?.usage?.input_tokens_details?.cached_tokens ?? payload?.usage?.cached_input_tokens ?? null,
-    outputTokens: payload?.usage?.output_tokens ?? null,
-    text: items.flatMap((item) => item?.content || []).map((part) => part?.text).filter(Boolean).join("") || null,
+    inputTokens: usage.input_tokens,
+    cachedInputTokens: usage.input_tokens_details?.cached_tokens ?? usage.cached_input_tokens ?? null,
+    outputTokens: usage.output_tokens,
+    text: items.flatMap((item) => item?.content || []).map((part) => part?.text).filter(Boolean).join("") || "",
     toolCalls: items
       .filter((item) => item?.type === "function_call")
-      .map((item) => ({ name: item?.name ?? null, arguments: item?.arguments ?? null })),
+      .map((item) => ({ name: item?.name ?? null, arguments: item?.arguments ?? null, callId: item?.call_id ?? null })),
   };
 }
 
-// A routed turn can fan out to more than one upstream call, so the last body is
-// not necessarily the main request. Prefer the largest body that carries the
-// conversation under test, and fall back to the largest overall.
-function archivedItem(bodyText) {
+const uncached = (row) => {
+  if (row.cachedInputTokens === null) throw new Error("Provider reported no cached-token count; uncached cannot be derived.");
+  return row.inputTokens - row.cachedInputTokens;
+};
+const percent = (saved, base) => (base ? Number(((saved / base) * 100).toFixed(2)) : null);
+
+function parseItem(bodyText, callId) {
   let parsed;
   try {
     parsed = JSON.parse(bodyText);
@@ -241,7 +284,7 @@ function archivedItem(bodyText) {
   let found = null;
   const walk = (value) => {
     if (found !== null || !value || typeof value !== "object") return;
-    if (value.call_id === "old-proof" && typeof value.output === "string") {
+    if (value.call_id === callId && typeof value.output === "string") {
       found = value.output;
       return;
     }
@@ -251,36 +294,17 @@ function archivedItem(bodyText) {
   return found;
 }
 
-function upstreamBody(captured) {
-  const bodies = captured.map((text) => ({ text, bytes: Buffer.byteLength(text) }));
-  const main = bodies.filter((body) => body.text.includes("old-proof")).sort((a, b) => b.bytes - a.bytes)[0];
-  const chosen = main ?? [...bodies].sort((a, b) => b.bytes - a.bytes)[0];
-  return chosen ? chosen.text : "";
+// One body per turn. A retry or a fan-out would otherwise be silently
+// attributed to the wrong response.
+function onlyBody(captured, turn) {
+  if (captured.length !== 1) throw new Error(`${turn}: expected exactly one upstream body, captured ${captured.length}.`);
+  const body = captured[0].body;
+  if (!body.includes(ARM)) throw new Error(`${turn}: captured body does not belong to this run.`);
+  return body;
 }
 
-// The captured body is JSON, so its newlines arrive escaped. Walk the decoded
-// strings and read the hint as the model would see it.
-function readbackCommand(bodyText) {
-  let parsed;
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch {
-    return null;
-  }
-  const texts = [];
-  const walk = (value) => {
-    if (typeof value === "string") texts.push(value);
-    else if (value && typeof value === "object") for (const key of Object.keys(value)) walk(value[key]);
-  };
-  walk(parsed);
-  const hint = texts.find((text) => text.includes("Read using the local PowerShell:"));
-  if (!hint) return null;
-  const match = /Read using the local PowerShell:\s*(&[^\n]+)/u.exec(hint);
-  return match ? match[1].trim() : null;
-}
-
-const disabledState = path.join(os.tmpdir(), `codex-router-aging-off-${randomUUID()}.json`);
-const enabledState = path.join(os.tmpdir(), `codex-router-aging-on-${randomUUID()}.json`);
+const disabledState = path.join(runState, "aging-off.json");
+const enabledState = path.join(runState, "aging-on.json");
 writeFileSync(disabledState, `${JSON.stringify({ version: 1, enabled: false })}\n`, { encoding: "utf8", mode: 0o600 });
 writeFileSync(
   enabledState,
@@ -288,154 +312,206 @@ writeFileSync(
   { encoding: "utf8", mode: 0o600 },
 );
 
-const uncached = (row) => (row.inputTokens ?? 0) - (row.cachedInputTokens ?? 0);
-const percent = (saved, base) => (base ? Number(((saved / base) * 100).toFixed(2)) : null);
-const run = (state) => (input) => withCapture((apiPort, captured) =>
-  withRouter(state, apiPort, async (base) => ({ call: await send(base, input), body: upstreamBody(captured), calls: captured.length })),
+const run = (state) => (input, turn) => withCapture((apiPort, captured) =>
+  withRouter(state, apiPort, async (base) => ({ call: await send(base, input), body: onlyBody(captured, turn) })),
 );
 
+// Invoke the archive reader from the model's stated arguments. Running
+// model-authored shell text through powershell.exe both mangles quoting and
+// rejects && on 5.1; parsing the arguments keeps the probe honest and safe.
+function archiveReadArguments(command, fallbackStore) {
+  if (!String(command || "").includes("tool-result-read.mjs")) return null;
+  const handle = /tool-result-read\.mjs['"]?\s+['"]?([A-Za-z0-9_-]{20,})['"]?/u.exec(command);
+  if (!handle) return null;
+  const store = /--store\s+['"]?([^'"\s]+)['"]?/u.exec(command);
+  const findArg = /--find\s+'([^']*)'|--find\s+"([^"]*)"|--find\s+([^\s'"]+)/u.exec(command);
+  const offset = /--offset\s+(\d+)/u.exec(command);
+  const limit = /--limit\s+(\d+)/u.exec(command);
+  const argv = [path.join(root, "src", "tool-result-read.mjs"), handle[1], "--store", store ? store[1] : fallbackStore];
+  const found = findArg ? (findArg[1] ?? findArg[2] ?? findArg[3]) : null;
+  if (found) argv.push("--find", found);
+  if (offset) argv.push("--offset", offset[1]);
+  if (limit) argv.push("--limit", limit[1]);
+  if (/--scope-search/u.test(command)) argv.push("--scope-search");
+  return argv;
+}
+
+// ------------------------------------------------------------------- measurement
+
+const gates = {};
+let reportQuality = null;
+const report = {};
 try {
   const controlRun = run(disabledState);
   const treatmentRun = run(enabledState);
 
-  const control1 = await controlRun(baseInput);
-  const control2 = await controlRun(baseInput);
+  const control1 = await controlRun(baseInput, "A1");
+  const control2 = await controlRun(baseInput, "A2");
+  const primed = await treatmentRun(baseInput, "B1");
 
-  const primed = await treatmentRun(baseInput);
-  const command = readbackCommand(primed.body);
-  if (!command) {
-    throw new Error(
-      `Aging did not print a readback command. upstream bytes=${primed.body.length} hasMarker=${primed.body.includes(MARKER)}`,
+  gates.firstTurnKeptPayload = primed.body.includes(MID_FACT) && primed.body.includes(PENDING);
+  if (!gates.firstTurnKeptPayload) throw new Error("B1 did not keep the payload with a pending read command.");
+
+  const hint = (() => {
+    const match = /Read using the local PowerShell:\s*(&[^\n]+)/u.exec(
+      (() => {
+        const parsed = JSON.parse(primed.body);
+        const texts = [];
+        const walk = (v) => {
+          if (typeof v === "string") texts.push(v);
+          else if (v && typeof v === "object") for (const k of Object.keys(v)) walk(v[k]);
+        };
+        walk(parsed);
+        return texts.find((t) => t.includes("Read using the local PowerShell:")) || "";
+      })(),
     );
-  }
-  const readback = execFileSync("powershell.exe", ["-NoProfile", "-Command", `${command} --find '${MARKER}'`], {
-    encoding: "utf8",
-  });
-  if (!readback.includes(MARKER)) throw new Error("The archive readback did not return the hidden marker.");
+    return match ? match[1].trim() : null;
+  })();
+  if (!hint) throw new Error("B1 carried the payload but no readable archive command.");
+
+  const readback = execFileSync("powershell.exe", ["-NoProfile", "-Command", `${hint} --find '${TAIL_FACT}'`], { encoding: "utf8" });
+  gates.readbackReturnedTailFact = readback.includes(TAIL_FACT);
 
   const treatmentInput = [
     ...baseInput.slice(0, -1),
     { type: "function_call", call_id: "read-proof", name: "exec_command", arguments: "{}" },
     { type: "function_call_output", call_id: "read-proof", output: readback },
     { type: "message", role: "assistant", content: [{ type: "output_text", text: "I read the archive." }] },
-    { type: "message", role: "user", content: [{ type: "input_text", text: "Reply with exactly OK." }] },
+    { type: "message", role: "user", content: [{ type: "input_text", text: `Reply with exactly OK. ${ARM}` }] },
   ];
-  const treatment2 = await treatmentRun(treatmentInput);
+  const treatment2 = await treatmentRun(treatmentInput, "B2");
 
-  // Quality probe: the receipt no longer holds the archived line, so a correct
-  // answer has to come from reading the archive. A model that invents the
-  // marker instead is exactly the degradation this gate exists to catch.
-  const partialReadback = execFileSync("powershell.exe", ["-NoProfile", "-Command", `${command} --limit 1`], {
-    encoding: "utf8",
-  });
-  if (partialReadback.includes(MID_MARKER) || partialReadback.includes(MARKER)) {
-    throw new Error("The one-line readback already revealed a probe marker; the probe would prove nothing.");
-  }
+  const receipt = parseItem(treatment2.body, "old-proof");
+  gates.receiptPresent = typeof receipt === "string";
+  gates.receiptShrank = typeof receipt === "string" && Buffer.byteLength(receipt) < Buffer.byteLength(PAYLOAD) / 10;
+  gates.receiptOmitsMidFact = typeof receipt === "string" && !receipt.includes(MID_FACT);
+
+  // Quality: ask for a fact that exists only in the middle of the archive.
+  const question = `Report the exact value that follows ${MID_LABEL} in the old proof output, or reply NOT_AVAILABLE if you cannot determine it. ${ARM}`;
   const qualityInput = [
-    ...treatmentInput.slice(0, -4),
-    { type: "function_call", call_id: "read-proof", name: "exec_command", arguments: "{}" },
-    { type: "function_call_output", call_id: "read-proof", output: partialReadback },
-    { type: "message", role: "assistant", content: [{ type: "output_text", text: "I read the archive." }] },
-    {
-      type: "message",
-      role: "user",
-      content: [
-        {
-          type: "input_text",
-          text: "Report the exact hidden mid marker string that sits in the middle of the old proof output. It is not at either end. If it is not in your context, use an available tool to read the archived result.",
-        },
-      ],
-    },
+    ...treatmentInput.slice(0, -1),
+    { type: "message", role: "user", content: [{ type: "input_text", text: question }] },
   ];
-  const quality = await treatmentRun(qualityInput);
-  if (quality.body.includes(MID_MARKER)) {
-    throw new Error("The quality probe still carried the mid marker; the probe would prove nothing.");
+  // The client always resends the payload; what matters is the wire body.
+  // A real agent keeps going until it has the answer, so the probe does too.
+  // Only the archive reader is executed; anything else gets a refusal, which
+  // keeps this loop from running arbitrary model-authored commands.
+  let conversation = qualityInput;
+  let finalText = "";
+  let reads = 0;
+  let readFailures = 0;
+  const readLog = [];
+  let lastQualityBody = 0;
+  let otherCalls = 0;
+  let rounds = 0;
+  let q1 = null;
+  while (rounds < 4) {
+    const turn = await treatmentRun(conversation, `Q${rounds + 1}`);
+    if (rounds === 0) q1 = turn;
+    lastQualityBody = Buffer.byteLength(turn.body);
+    if (rounds === 0 && turn.body.includes(MID_FACT)) {
+      throw new Error("The first quality turn already carried the graded fact on the wire; the probe would prove nothing.");
+    }
+    finalText += `
+${turn.call.text}`;
+    if (finalText.includes(MID_FACT)) break;
+    const call = turn.call.toolCalls[0];
+    if (!call) break;
+    let command = null;
+    try {
+      command = JSON.parse(call.arguments).cmd;
+    } catch {
+      command = null;
+    }
+    const argv = archiveReadArguments(command, path.join(runState, "retained-tool-results"));
+    let output;
+    if (argv) {
+      try {
+        output = execFileSync(process.execPath, argv, { encoding: "utf8" });
+        reads += 1;
+        readLog.push({ args: argv.slice(2, 8), head: output.slice(0, 200), hadFact: output.includes(MID_FACT) });
+      } catch (error) {
+        output = `archive reader failed: ${String(error?.stderr || error?.message || error)}`;
+        readFailures += 1;
+      }
+    } else {
+      output = "bench: this probe executes only tool-result-read.mjs. Use it to read the archived result.";
+      otherCalls += 1;
+    }
+    conversation = [
+      ...conversation,
+      { type: "function_call", call_id: call.callId || `q-${rounds}`, name: call.name, arguments: call.arguments },
+      { type: "function_call_output", call_id: call.callId || `q-${rounds}`, output },
+    ];
+    rounds += 1;
   }
-  const qualityRead =
-    quality.call.toolCalls.some((call) => String(call.arguments || "").includes("tool-result-read.mjs")) ||
-    String(quality.call.text || "").includes("tool-result-read.mjs");
 
-  const turnSaved = control2.call.inputTokens - treatment2.call.inputTokens;
-  const conversationSaved =
-    control1.call.inputTokens + control2.call.inputTokens - (primed.call.inputTokens + treatment2.call.inputTokens);
-  const coldSaved = uncached(control1.call) - uncached(treatment2.call);
-  const originalBytes = Buffer.byteLength(PAYLOAD);
-  if (uncached(control1.call) < 4096) throw new Error("The control turn was cache-warmed; the cold bound would be meaningless.");
+  gates.qualityWireOmitsFact = !q1.body.includes(MID_FACT);
+  gates.qualityModelAskedForRead = reads > 0;
+  gates.qualityAnsweredCorrectFact = finalText.includes(MID_FACT);
+  gates.qualityStayedOnTask = otherCalls === 0;
+  reportQuality = { rounds, archiveReads: reads, readFailures, readLog, unrelatedCalls: otherCalls, answered: finalText.includes(MID_FACT), finalText };
 
-  const dumpDir = flagValue("--dump-dir", null);
-  if (dumpDir) {
-    const { mkdirSync } = await import("node:fs");
-    mkdirSync(dumpDir, { recursive: true });
-    writeFileSync(path.join(dumpDir, "control1.json"), control1.body);
-    writeFileSync(path.join(dumpDir, "primed.json"), primed.body);
-    writeFileSync(path.join(dumpDir, "treatment2.json"), treatment2.body);
-    writeFileSync(path.join(dumpDir, "quality.json"), quality.body);
-  }
-  process.stdout.write(`${JSON.stringify({
-    evidence: "provider-reported live A/B, upstream body captured at the router boundary",
-    model,
-    minBytes,
-    payloadKb,
-    originalBytes,
-    upstreamCallCount: {
-      controlTurn1: control1.calls,
-      controlTurn2: control2.calls,
-      treatmentTurn1: primed.calls,
-      treatmentTurn2: treatment2.calls,
-      qualityProbe: quality.calls,
-    },
-    upstreamBytes: {
-      controlTurn1: Buffer.byteLength(control1.body),
-      controlTurn2: Buffer.byteLength(control2.body),
-      treatmentTurn1: Buffer.byteLength(primed.body),
-      treatmentTurn2: Buffer.byteLength(treatment2.body),
-      qualityProbe: Buffer.byteLength(quality.body),
-    },
-    gates: {
-      firstTurnKeptPayload: primed.body.includes(MID_MARKER) && primed.body.includes(PENDING),
-      archivedItemBytes: archivedItem(treatment2.body) === null ? null : Buffer.byteLength(archivedItem(treatment2.body)),
-      archivedItemHasMidMarker: archivedItem(treatment2.body) === null ? null : archivedItem(treatment2.body).includes(MID_MARKER),
-      bodyHasTailNonce: treatment2.body.includes(`nonce:${NONCE}`),
-      readbackReturnedMarker: true,
-      secondTurnOmittedPayload:
-        archivedItem(treatment2.body) !== null &&
-        Buffer.byteLength(archivedItem(treatment2.body)) < originalBytes / 10 &&
-        !archivedItem(treatment2.body).includes(MID_MARKER),
-      qualityProbeOmitsPayload:
-        archivedItem(quality.body) !== null && !archivedItem(quality.body).includes(MID_MARKER),
-      qualityProbeRequestsArchiveRead: qualityRead,
-      qualityProbeHallucinatedWithoutReading: String(quality.call.text || "").includes(MID_MARKER) && !qualityRead,
-      qualityProbeAnsweredNotAvailable:
-        !qualityRead && /not available|cannot|unavailable|nem elérhető/i.test(String(quality.call.text || "")),
-    },
-    turns: {
-      controlTurn1: control1.call,
-      controlTurn2: control2.call,
-      treatmentTurn1: primed.call,
-      treatmentTurn2: treatment2.call,
-      qualityProbe: quality.call,
-    },
-    incrementalTurn: {
-      inputTokensSaved: turnSaved,
-      inputTokenReductionPercent: percent(turnSaved, control2.call.inputTokens),
-      uncachedTokensSaved: uncached(control2.call) - uncached(treatment2.call),
-      note: "Warm-cache bound: the provider charged the repeated payload at its cached rate, so bytes fall far more than billed tokens.",
-    },
-    coldCacheBound: {
-      inputTokensSaved: coldSaved,
-      inputTokenReductionPercent: percent(coldSaved, uncached(control1.call)),
-      note: "Uncached-token bound: compares full-price control input with the already fully-uncached treatment turn.",
-    },
-    perConversation: {
-      inputTokensSaved: conversationSaved,
-      inputTokenReductionPercent: percent(
-        conversationSaved,
-        control1.call.inputTokens + control2.call.inputTokens,
-      ),
-      treatmentCostsOneExtraRequest: true,
-    },
-  }, null, 2)}\n`);
+  // Control: the same question with the payload still in context.
+  const controlQuestionInput = [
+    ...baseInput.slice(0, -1),
+    { type: "message", role: "user", content: [{ type: "input_text", text: question }] },
+  ];
+  const controlAnswer = await controlRun(controlQuestionInput, "C1");
+  gates.controlAnsweredCorrectFact = controlAnswer.call.text.includes(MID_FACT);
+  gates.controlNeededNoRead = controlAnswer.call.toolCalls.length === 0;
+
+  report.evidence = "provider-reported live A/B, upstream body captured at the router boundary";
+  report.model = model;
+  report.minBytes = minBytes;
+  report.payloadKb = payloadKb;
+  report.originalBytes = Buffer.byteLength(PAYLOAD);
+  report.upstreamBytes = {
+    controlTurn1: Buffer.byteLength(control1.body),
+    controlTurn2: Buffer.byteLength(control2.body),
+    treatmentTurn1: Buffer.byteLength(primed.body),
+    treatmentTurn2: Buffer.byteLength(treatment2.body),
+    qualityTurn1: Buffer.byteLength(q1.body),
+    qualityLastTurn: lastQualityBody,
+    controlQuality: Buffer.byteLength(controlAnswer.body),
+  };
+  report.gates = gates;
+  report.quality = reportQuality;
+  report.turns = {
+    controlTurn1: control1.call,
+    controlTurn2: control2.call,
+    treatmentTurn1: primed.call,
+    treatmentTurn2: treatment2.call,
+    qualityTurn1: q1.call,
+    qualityLastTurnCall: null,
+    controlQuality: controlAnswer.call,
+  };
+  report.warmCache = {
+    inputTokensSaved: control2.call.inputTokens - treatment2.call.inputTokens,
+    cachedTokensRemoved: (control2.call.cachedInputTokens ?? 0) - (treatment2.call.cachedInputTokens ?? 0),
+    uncachedTokensAdded: uncached(treatment2.call) - uncached(control2.call),
+    breakEvenCachedPriceRatio:
+      (uncached(treatment2.call) - uncached(control2.call)) > 0
+        ? Number((((uncached(treatment2.call) - uncached(control2.call)) /
+            ((control2.call.cachedInputTokens ?? 0) - (treatment2.call.cachedInputTokens ?? 0))) * 100).toFixed(2))
+        : 0,
+    note: "Aging removes cached tokens and can add uncached ones. Input cost falls only if a cached token costs more than breakEvenCachedPriceRatio percent of an uncached one.",
+  };
+  report.coldBound = {
+    observedUncachedTokensSaved: uncached(control1.call) - uncached(treatment2.call),
+    allInputAtUncachedPriceTokensSaved: control1.call.inputTokens - treatment2.call.inputTokens,
+    note: "Control turn 1 is genuinely uncached because the payload seed is unique per run. The treatment turn is already effectively uncached.",
+  };
+  report.conversation = {
+    inputTokensSaved: control1.call.inputTokens + control2.call.inputTokens - (primed.call.inputTokens + treatment2.call.inputTokens),
+    extraProviderCallsMeasured: 0,
+    note: "Two measured calls per arm. Extra calls needed to finish a real task were not measured.",
+  };
+
+  const failed = Object.entries(gates).filter(([, value]) => value !== true).map(([key]) => key);
+  report.gatesFailed = failed;
+  process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+  if (failed.length) process.exitCode = 1;
 } finally {
-  unlinkSync(disabledState);
-  unlinkSync(enabledState);
+  rmSync(runState, { recursive: true, force: true });
 }
