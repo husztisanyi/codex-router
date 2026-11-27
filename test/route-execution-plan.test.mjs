@@ -255,6 +255,7 @@ test("fingerprints detect additions, endpoint rebinding, protocol, profile, guar
     { endpoint: { ...route.endpoint, protocol: "openai" } },
     { requestProfile: "omit-tool-choice" },
     { goalContinuationGuard: true },
+    { failoverSource: false },
     { repetitionGuard: true },
     { reasoningTagPolicy: "legacy-inline" },
     { toolSchemaRecursion: "flatten" },

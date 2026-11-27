@@ -364,6 +364,13 @@ export function failoverTier(model, providers = PROVIDERS) {
     : FAILOVER_TIER.subscription;
 }
 
+// A source-side opt-out is distinct from `failoverCandidate: false` on a
+// destination. API-billed and other explicitly selected routes may remain
+// normal manual choices while forbidding every automatic move away from them.
+export function sourceAllowsAutomaticFailover(model) {
+  return model?.failoverSource !== false;
+}
+
 // What the ranking will actually be able to do, counted rather than promised.
 //
 // The tier order is free-then-paid, but `opencode-free` and `kilo-free` are

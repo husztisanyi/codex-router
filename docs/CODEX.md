@@ -635,6 +635,15 @@ named chain. Use it for a slow, best-effort or subscription-bound route that
 must not absorb other models' traffic. Curation keeps the field on an existing
 entry; a model without it behaves exactly as before.
 
+A route can also refuse every automatic move *away* from itself. Set
+`"failoverSource": false` on the same entry when the selected model's funding
+or identity must remain exact -- for example an API-billed model that must not
+silently become ChatGPT subscription traffic. It remains selectable and works
+normally; quota errors, provider cooldowns, transport failures and compaction
+overflow are returned without a model swap. The field defaults to eligible when
+absent or `true`. Use both `failoverSource: false` and
+`failoverCandidate: false` for a fully manual-only route.
+
 **When a provider tells you when it will be back, that is believed.** The next
 turn skips it outright instead of paying for the same rejection again, and it
 starts being used the moment the window passes — or the next time it answers

@@ -1,6 +1,13 @@
 import fs from "node:fs";
 import { orderWindowsGoPicker } from "./windows-go-picker.mjs";
 
+const stateDir = process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR;
+if (!stateDir) throw new Error("MODEL_ROUTER_STATE_DIR is required to load curated pilot models");
+const [{ MODELS }, { routedModel }] = await Promise.all([
+  import("../src/model-registry.mjs"),
+  import("../src/catalog.mjs"),
+]);
+
 const [nativePath, secondPath, thirdPath] = process.argv.slice(2);
 const [directPath, outputPath] = thirdPath ? [secondPath, thirdPath] : [undefined, secondPath];
 if (!nativePath || !outputPath) {
@@ -72,6 +79,12 @@ const auto = {
   use_responses_lite: true,
   availability_nux: null,
 };
+const apiModels = MODELS
+  .filter((model) => model.provider === "openai-api")
+  .map((model) => {
+    const native = natives.find((candidate) => candidate.slug === model.upstreamModel);
+    return routedModel(direct, model, native || direct);
+  });
 // An in-place rebuild must keep the local models published by Andor's refresher.
 const localModels = fs.existsSync(outputPath)
   ? JSON.parse(fs.readFileSync(outputPath, "utf8").replace(/^\uFEFF/, "")).models
@@ -79,7 +92,7 @@ const localModels = fs.existsSync(outputPath)
   : [];
 const models = orderWindowsGoPicker([
   deepSeek, routedEntry("glm-5.3"), routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash"),
-  ...localModels, ...natives, auto,
+  ...localModels, ...natives, ...apiModels, auto,
 ]);
 if (new Set(models.map((model) => model.slug)).size !== models.length) {
   throw new Error("Duplicate model slug in the pilot catalog");

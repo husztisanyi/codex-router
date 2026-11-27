@@ -68,6 +68,7 @@ test("provider selection keeps backward compatibility and can hide the final pro
     // credential to configure and they are always available. Everything else
     // has to authenticate before it counts.
     assert.deepEqual(configuredProviderIds(), [
+      "andor",
       "custom",
       "free",
       "free-opencode",
@@ -77,10 +78,11 @@ test("provider selection keeps backward compatibility and can hide the final pro
       "opencode-free",
       "opencode-free-responses",
     ]);
-    assert.deepEqual(defaultProviderIds(), ["lmstudio", "local"]);
+    assert.deepEqual(defaultProviderIds(), ["andor", "lmstudio", "local"]);
     delete process.env.KIMI_API_KEY;
     writeProviderCredential("deepseek", "TEST_DEEPSEEK_SELECTION_KEY");
     assert.deepEqual(configuredProviderIds(), [
+      "andor",
       "custom",
       "deepseek",
       "free",
@@ -91,7 +93,7 @@ test("provider selection keeps backward compatibility and can hide the final pro
       "opencode-free",
       "opencode-free-responses",
     ]);
-    assert.deepEqual(defaultProviderIds(), ["deepseek", "lmstudio", "local"]);
+    assert.deepEqual(defaultProviderIds(), ["andor", "deepseek", "lmstudio", "local"]);
 
     writeProviderSelection(["chatgpt-oauth"]);
     assert.deepEqual(readProviderSelection(), ["grok-oauth"]);

@@ -566,6 +566,118 @@ test("a turn whose provider is out of usage is served by the next model", async 
   }
 });
 
+test("a source-pinned route keeps quota errors instead of failing over", async () => {
+  const sourcePinned = {
+    ...GROQ_CANDIDATE,
+    slug: "groq/source-pinned-quota-fixture",
+    gatewayModel: "groq-source-pinned-quota-fixture",
+    provider: "groq",
+    upstreamModel: "openai/gpt-oss-120b",
+    displayName: "Source-pinned quota fixture",
+    compHash: "groq-source-pinned-quota-fixture-v1",
+    failoverSource: false,
+    failoverCandidate: false,
+  };
+  const seen = [];
+  const gw = await gateway(async (request, response) => {
+    const body = await bodyJson(request);
+    seen.push(body.model);
+    const payload = Buffer.from(QUOTA_BODY, "utf8");
+    response.writeHead(429, {
+      "Content-Type": "application/json",
+      "Content-Length": String(payload.length),
+    });
+    response.end(payload);
+  });
+  const routerPort = await openPort();
+  const child = run(routerEnv(gw.port, routerPort), { userModels: [sourcePinned] });
+  try {
+    await waitFor(`http://127.0.0.1:${routerPort}/health`, child);
+    const result = await readRouted(routerPort, { ...TURN_BODY, model: sourcePinned.slug });
+    assert.equal(result.status, 429);
+    assert.deepEqual(seen, [sourcePinned.gatewayModel]);
+    assert.match(child.testErrors(), /reason=out_of_usage\/source-opt-out/);
+    assert.match(child.testErrors(), /outcome=source-pinned/);
+  } finally {
+    await stopChild(child);
+    await closeServer(gw.server);
+  }
+});
+
+test("a source-pinned route is not skipped by an existing provider cooldown", async () => {
+  const sourcePinned = {
+    ...GROQ_CANDIDATE,
+    slug: "groq/source-pinned-cooldown-fixture",
+    gatewayModel: "groq-source-pinned-cooldown-fixture",
+    displayName: "Source-pinned cooldown fixture",
+    compHash: "groq-source-pinned-cooldown-fixture-v1",
+    failoverSource: false,
+    failoverCandidate: false,
+  };
+  const seen = [];
+  const gw = await gateway(async (request, response) => {
+    const body = await bodyJson(request);
+    seen.push(body.model);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end(contentSse("source-pinned"));
+  });
+  const routerPort = await openPort();
+  const child = run(routerEnv(gw.port, routerPort), {
+    userModels: [sourcePinned],
+    cooldowns: {
+      groq: { until: "2099-01-01T00:00:00.000Z", reason: "out_of_usage" },
+    },
+  });
+  try {
+    await waitFor(`http://127.0.0.1:${routerPort}/health`, child);
+    const result = await readRouted(routerPort, { ...TURN_BODY, model: sourcePinned.slug });
+    assert.equal(result.status, 200, result.body);
+    assert.deepEqual(seen, [sourcePinned.gatewayModel]);
+    assert.doesNotMatch(child.testErrors(), /failover model=.*source-pinned-cooldown/);
+  } finally {
+    await stopChild(child);
+    await closeServer(gw.server);
+  }
+});
+
+test("a source-pinned compact overflow never hops to another model", async () => {
+  const sourcePinned = {
+    ...GROQ_CANDIDATE,
+    slug: "groq/source-pinned-compact-fixture",
+    gatewayModel: "groq-source-pinned-compact-fixture",
+    displayName: "Source-pinned compact fixture",
+    compHash: "groq-source-pinned-compact-fixture-v1",
+    failoverSource: false,
+    failoverCandidate: false,
+  };
+  const seen = [];
+  const overflow = consoleGoNumericOverflowBody();
+  const gw = await gateway(async (request, response) => {
+    const body = await bodyJson(request);
+    seen.push(body.model);
+    const payload = Buffer.from(overflow, "utf8");
+    response.writeHead(400, {
+      "Content-Type": "application/json",
+      "Content-Length": String(payload.length),
+    });
+    response.end(payload);
+  });
+  const routerPort = await openPort();
+  const child = run(routerEnv(gw.port, routerPort), { userModels: [sourcePinned] });
+  try {
+    await waitFor(`http://127.0.0.1:${routerPort}/health`, child);
+    const result = await readRouted(routerPort, compactBody(sourcePinned.slug), {
+      endpoint: "/responses/compact",
+    });
+    assert.equal(result.status, 400, result.body);
+    assert.deepEqual(seen, [sourcePinned.gatewayModel]);
+    assert.doesNotMatch(child.testErrors(), /compaction\/context_length/);
+  } finally {
+    await stopChild(child);
+    await closeServer(gw.server);
+  }
+});
+
 test("a marked provider transport failure moves a subagent to a checked-in v2 route", async () => {
   const seen = [];
   const gw = await gateway(async (request, response) => {

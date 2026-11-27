@@ -65,7 +65,8 @@ function windowsProbe(script, { spawn, environment, budget }) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     result = spawn(
       windowsPowerShell(environment),
-      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); " + script],
       {
         encoding: "utf8",
         windowsHide: true,

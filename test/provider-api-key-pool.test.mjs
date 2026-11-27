@@ -569,7 +569,7 @@ test("attempts never retry origin 500 and cap an explicit large attempt request"
   assert.equal(calls, 3);
 });
 
-test("oversized maps and symlink state fail closed without truncation", async () => {
+test("oversized maps and symlink state fail closed without truncation", async (t) => {
   const oversizedPath = path.join(root, "oversized.json");
   const credentials = Object.fromEntries(Array.from({ length: 257 }, (_, index) => {
     const id = `cred_over_${String(index).padStart(8, "0")}`;
@@ -586,7 +586,15 @@ test("oversized maps and symlink state fail closed without truncation", async ()
   );
 
   const linkedPath = path.join(root, "linked.json");
-  symlinkSync(oversizedPath, linkedPath);
+  try {
+    symlinkSync(oversizedPath, linkedPath);
+  } catch (error) {
+    if (error?.code === "EPERM" || error?.code === "EACCES") {
+      t.skip("Windows symlink privilege is unavailable");
+      return;
+    }
+    throw error;
+  }
   assert.equal(readProviderApiKeyPoolState(linkedPath).valid, false);
 });
 

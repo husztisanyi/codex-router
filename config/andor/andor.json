@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "providers": [
+    {
+      "id": "andor",
+      "displayName": "Andor PC (helyi llama.cpp)",
+      "kind": "openai-compatible",
+      "ownedBy": "andor",
+      "protocol": "openai-responses",
+      "baseUrl": "http://127.0.0.1:19569/v1",
+      "baseUrlEnv": "MODEL_ROUTER_ANDOR_BASE_URL",
+      "keyless": true,
+      "planNote": "Az Andor PC-n futó llama.cpp szerver. A laptop loopback bridge-en és a dedikált SSH-hozzáférésen keresztül érhető el."
+    }
+  ]
+}

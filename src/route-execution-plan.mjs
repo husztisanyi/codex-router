@@ -21,7 +21,7 @@ const MODEL_FIELDS = [
   "toolSchemaRecursion", "multiAgentVersion", "supportsReasoningSummaries",
   "defaultReasoningSummary", "supportsApplyPatchTool", "supportsParallelToolCalls",
   "supportsSearchHistory", "supportsImageDetailOriginal", "experimentalSupportedTools",
-  "visionBridge", "failoverCandidate", "isFree", "availabilityNux",
+  "visionBridge", "failoverCandidate", "failoverSource", "isFree", "availabilityNux",
 ];
 const PROVIDER_FIELDS = [
   "id", "kind", "ownedBy", "protocol", "transport", "adapter", "generic", "enabled",

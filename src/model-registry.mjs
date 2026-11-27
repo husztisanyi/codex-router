@@ -886,6 +886,9 @@ function modelProblem(model, providers, slugs, gatewayModels) {
   if (model.failoverCandidate !== undefined && typeof model.failoverCandidate !== "boolean") {
     return `model ${model.slug} has an invalid failoverCandidate`;
   }
+  if (model.failoverSource !== undefined && typeof model.failoverSource !== "boolean") {
+    return `model ${model.slug} has an invalid failoverSource`;
+  }
   if (slugs.has(model.slug)) return `duplicate model slug ${model.slug}`;
   if (gatewayModels.has(model.gatewayModel)) {
     return `duplicate gateway model ${model.gatewayModel}`;

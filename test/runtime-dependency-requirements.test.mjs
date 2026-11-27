@@ -21,7 +21,7 @@ function apiProvider(id, protocol = "openai") {
     credential: { file: `${id}.secret`, environment: ["FIXTURE_UNUSED_KEY"] } };
 }
 
-function fixture({ providers = [], models = [], selected = [], generic, userModels, compatibilityEnabled } = {}) {
+function fixture({ providers = [], models = [], selected = [], generic, userModels, compatibilityEnabled, publishedSlugs, publishedCatalog } = {}) {
   const directory = mkdtempSync(path.join(fixtureBase, "runtime-dependencies-"));
   const home = path.join(directory, "codex");
   const state = path.join(directory, "state");
@@ -35,6 +35,10 @@ function fixture({ providers = [], models = [], selected = [], generic, userMode
     JSON.stringify({ version: 1, providers: generic }));
   if (userModels) writeFileSync(path.join(state, "user-models.json"),
     JSON.stringify({ version: 1, models: userModels }));
+  if (publishedSlugs !== undefined) writeFileSync(path.join(state, "merged-models.json"),
+    JSON.stringify({ models: publishedSlugs.map((slug) => ({ slug })) }));
+  if (publishedCatalog !== undefined) writeFileSync(path.join(state, "merged-models.json"),
+    JSON.stringify(publishedCatalog));
   if (compatibilityEnabled !== undefined) writeFileSync(path.join(state, "compatibility-layer.json"),
     JSON.stringify({ version: 1, enabled: compatibilityEnabled }));
   const env = { ...process.env };
@@ -105,6 +109,36 @@ test("canonical parent selection includes an Anthropic protocol variant", () => 
     credential: parent.credential };
   assert.equal(requirements({ providers: [parent, variant], selected: [parent.id],
     models: [model(parent.id, "a"), model(variant.id, "b")] }).needsGateway, true);
+});
+
+test("published protocol variant excludes unpublished sibling routes from gateway readiness", () => {
+  const parent = apiProvider("fixture-family");
+  const responses = { ...apiProvider("fixture-responses", "openai-responses"),
+    variantOf: parent.id, credential: parent.credential };
+  const options = { providers: [parent, responses], selected: [parent.id],
+    models: [model(parent.id, "chat"), model(responses.id, "direct")],
+    publishedSlugs: ["fixture-responses/direct"] };
+  // Installation keeps the whole selected family; health counts only routes
+  // that the catalog Codex is using can actually resolve.
+  assert.equal(requirements(options).needsGateway, true);
+  assert.equal(requirements(options, ["--gateway-required"]), "unused");
+});
+
+test("empty or malformed published catalogs retain the fail-safe dependency plan", () => {
+  const parent = apiProvider("fixture-family");
+  const responses = { ...apiProvider("fixture-responses", "openai-responses"),
+    variantOf: parent.id, credential: parent.credential };
+  const base = { providers: [parent, responses], selected: [parent.id],
+    models: [model(parent.id, "chat"), model(responses.id, "direct")] };
+  for (const publishedCatalog of [
+    { models: [] },
+    { models: [{}] },
+    { models: [{ slug: 7 }, null] },
+    { models: [{ slug: "unknown/dead" }] },
+    { models: [{ slug: "fixture-responses/direct" }, { slug: "fixture-responses/direct" }] },
+  ]) {
+    assert.equal(requirements({ ...base, publishedCatalog }, ["--gateway-required"]), "required");
+  }
 });
 
 test("enabled generic Chat routes override empty built-in selection; disabled ones do not", () => {

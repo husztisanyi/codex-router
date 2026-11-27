@@ -225,6 +225,7 @@ import {
   rankFailoverCandidates,
   readFailoverSettings,
   recordProviderCooldown,
+  sourceAllowsAutomaticFailover,
 } from "./model-failover.mjs";
 import { cooldownScope } from "./provider-cooldown.mjs";
 import { retryAfterSeconds } from "./rate-limit-headers.mjs";
@@ -2998,7 +2999,7 @@ function extractResponseText(payload) {
 // anything. The conversation's own model leads unless it has already said it
 // is empty, in which case asking it again only buys the same rejection.
 function compactionAttempts(route, aged, searchContract, { allowFailover = true } = {}) {
-  if (!allowFailover) return [route];
+  if (!allowFailover || !sourceAllowsAutomaticFailover(route)) return [route];
   const settings = readFailoverSettings();
   if (!settings.enabled) return [route];
   const candidates = rankFailoverCandidates(
@@ -3032,6 +3033,7 @@ function rankCompactionOverflowCandidates({
   need,
   chain,
 }) {
+  if (!sourceAllowsAutomaticFailover(from)) return [];
   return rankFailoverCandidates(
     selectedConfiguredListedModels().filter(
       (model) => !readHiddenModels().has(model.slug),
@@ -4376,6 +4378,10 @@ async function attemptModelFailover({
 }) {
   const settings = readFailoverSettings();
   if (!settings.enabled) return undefined;
+  if (!sourceAllowsAutomaticFailover(route)) {
+    logFailover(route, undefined, `${verdict.reason}/source-opt-out`, status, "source-pinned");
+    return undefined;
+  }
   const transportFallback = verdict.reason === "transport";
   const candidates = transportFallback
     ? subagentTransportFailoverCandidates({
@@ -5159,7 +5165,8 @@ async function handleResponses(request, response, requestUrl) {
       // less than the request it avoids. The cooldown expires by itself, so
       // the operator's chosen model comes back without anyone doing anything.
       const settings = readFailoverSettings();
-      const cooled = !exactRouteProbe && !freePool && settings.enabled
+      const cooled = !exactRouteProbe && !freePool && settings.enabled &&
+          sourceAllowsAutomaticFailover(route)
         ? providerCooldown(route.provider)
         : undefined;
       if (cooled) {

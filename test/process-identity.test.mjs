@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 
 import {
@@ -156,6 +159,7 @@ test("Windows identity query failure cannot be encoded as a missing PID", () => 
     platform: "win32",
     spawn: (_command, args) => { script = args.at(-1); return { status: 1, stdout: "" }; },
   }), { state: "unknown" });
+  assert.match(script, /^\[Console\]::OutputEncoding = \[System\.Text\.UTF8Encoding\]::new\(\$false\)/);
   assert.match(script, /Get-Process -ErrorAction Stop/);
   assert.match(script, /Where-Object \{ \$_\.Id -eq 4242 \}/);
   assert.match(script, /catch \{ exit 1 \}/);
@@ -172,6 +176,26 @@ test("the real Windows identity query answers for this process and an absent PID
   assert.deepEqual(processStartIdentityProbe(Number.MAX_SAFE_INTEGER, options), { state: "absent" });
 });
 
+test("the real Windows command line preserves a Unicode checkout path", { skip: process.platform !== "win32" }, async (t) => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "codex-router-unicode-"));
+  const script = path.join(directory, "probe-ünicode.mjs");
+  writeFileSync(script, "setTimeout(() => {}, 30_000);\n");
+  const child = spawn(process.execPath, [script], { windowsHide: true, stdio: "ignore" });
+  t.after(() => {
+    if (child.exitCode == null) child.kill();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  let commandLine;
+  for (let attempt = 0; attempt < 20 && !commandLine; attempt += 1) {
+    commandLine = processCommandLine(child.pid, {
+      platform: "win32",
+      budget: COLD_START_WINDOWS_PROBE_BUDGET,
+    });
+    if (!commandLine) await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(commandLine, "Windows command-line probe returned no answer");
+  assert.ok(commandLine.includes(script), `Unicode path was not preserved: ${commandLine}`);
+});
 test("a real PowerShell query error stays unknown rather than becoming absence", { skip: process.platform !== "win32" }, () => {
   // Replace just this subprocess's cmdlet with an advanced function that
   // emits a nonterminating query error. The old SilentlyContinue script

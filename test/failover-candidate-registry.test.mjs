@@ -36,6 +36,7 @@ function loadUserModel(extra) {
     console.log(JSON.stringify({
       loaded: Boolean(model),
       failoverCandidate: model?.failoverCandidate,
+      failoverSource: model?.failoverSource,
       skipped: reg.USER_MODELS_SKIPPED.get(${JSON.stringify(entry.slug)}) ?? null,
     }));`;
   const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
@@ -62,4 +63,22 @@ test("a non-boolean failoverCandidate is refused instead of silently ignored", (
   const result = loadUserModel({ failoverCandidate: "no" });
   assert.equal(result.loaded, false);
   assert.match(String(result.skipped), /invalid failoverCandidate/);
+});
+
+test("a user model keeps failoverSource: false through the registry", () => {
+  const result = loadUserModel({ failoverSource: false });
+  assert.equal(result.loaded, true);
+  assert.equal(result.failoverSource, false);
+});
+
+test("a user model without failoverSource loads unchanged", () => {
+  const result = loadUserModel({});
+  assert.equal(result.loaded, true);
+  assert.equal(result.failoverSource, undefined);
+});
+
+test("a non-boolean failoverSource is refused instead of silently ignored", () => {
+  const result = loadUserModel({ failoverSource: "no" });
+  assert.equal(result.loaded, false);
+  assert.match(String(result.skipped), /invalid failoverSource/);
 });

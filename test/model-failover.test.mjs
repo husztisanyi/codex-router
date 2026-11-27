@@ -27,6 +27,7 @@ const {
   recordProviderCooldown,
   setFailoverChain,
   setFailoverEnabled,
+  sourceAllowsAutomaticFailover,
 } = await import("../src/model-failover.mjs");
 
 const NOW = Date.parse("2026-08-15T12:00:00.000Z");
@@ -840,4 +841,11 @@ test("failoverCandidate absent or true ranks exactly as before", () => {
   const slugs = (models) => rankFailoverCandidates(models, { from: FROM }).map((entry) => entry.model.slug);
   assert.deepEqual(slugs(flagged), slugs(plain));
   assert.deepEqual(slugs(plain), ["deepseek/v4", "kimi/k3"]);
+});
+
+test("failoverSource defaults on and an explicit false opts only the source out", () => {
+  assert.equal(sourceAllowsAutomaticFailover(undefined), true);
+  assert.equal(sourceAllowsAutomaticFailover({}), true);
+  assert.equal(sourceAllowsAutomaticFailover({ failoverSource: true }), true);
+  assert.equal(sourceAllowsAutomaticFailover({ failoverSource: false }), false);
 });

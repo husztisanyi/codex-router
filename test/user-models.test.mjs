@@ -457,3 +457,13 @@ test("a defaulted effort ladder is distinguishable from a chosen one", () => {
   assert.equal(hasDefaultUserModelReasoning({}), false);
   assert.equal(hasDefaultUserModelReasoning(undefined), false);
 });
+
+test("curation metadata preserves a manual-only failover source policy", () => {
+  const entry = userModelEntry({
+    providerId: "ollama-cloud",
+    upstreamId: "manual-only-source-test",
+    priority: 101,
+    metadata: { failoverSource: false },
+  });
+  assert.equal(entry.failoverSource, false);
+});
