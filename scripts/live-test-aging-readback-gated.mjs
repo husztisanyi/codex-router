@@ -28,7 +28,7 @@
 //   * raw, cached and uncached tokens are reported separately, because they
 //     have different prices and mixing them hides the sign of the result.
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -81,6 +81,8 @@ if (!existsSync(sourceState)) {
 // ---------------------------------------------------------------- isolation
 
 const runState = mkdtempSync(path.join(os.tmpdir(), "aging-live-state-"));
+let runStateReady = true;
+process.on("exit", () => { if (runStateReady) { try { rmSync(runState, { recursive: true, force: true }); } catch {} } });
 const COPIED = [
   "user-models.json",
   "enabled-providers.json",
@@ -170,7 +172,17 @@ async function withCapture(operation) {
     request.on("end", async () => {
       const body = Buffer.concat(chunks);
       captured.push({ url: request.url, body: body.toString("utf8"), bytes: body.length });
+      if (!String(request.url).startsWith("/")) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "absolute upstream URLs are refused" } }));
+        return;
+      }
       const target = new URL(request.url, upstreamBase);
+      if (target.origin !== upstreamBase) {
+        response.writeHead(400, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: { message: "upstream origin is pinned" } }));
+        return;
+      }
       // Pin the origin: a forwarded absolute URL must not redirect this relay.
       const headers = { ...request.headers, host: `127.0.0.1:${upstreamPort}`, "content-length": String(body.length) };
       try {
@@ -220,6 +232,8 @@ async function withRouter(agingStatePath, apiPort, operation) {
       ...process.env,
       MODEL_ROUTER_STATE_DIR: runState,
       CODEX_ROUTER_STATE_DIR: runState,
+      MODEL_ROUTER_TOOL_RESULT_RETENTION_DIR: undefined,
+      CODEX_ROUTER_TOOL_RESULT_RETENTION_DIR: undefined,
       MODEL_ROUTER_TOOL_RESULT_AGING_STATE: agingStatePath,
       CODEX_ROUTER_PORT: String(port),
       MODEL_ROUTER_API_PORT: String(apiPort),
@@ -323,15 +337,20 @@ function archiveReadArguments(command, fallbackStore) {
   if (!String(command || "").includes("tool-result-read.mjs")) return null;
   const handle = /tool-result-read\.mjs['"]?\s+['"]?([A-Za-z0-9_-]{20,})['"]?/u.exec(command);
   if (!handle) return null;
-  const store = /--store\s+['"]?([^'"\s]+)['"]?/u.exec(command);
   const findArg = /--find\s+'([^']*)'|--find\s+"([^"]*)"|--find\s+([^\s'"]+)/u.exec(command);
   const offset = /--offset\s+(\d+)/u.exec(command);
   const limit = /--limit\s+(\d+)/u.exec(command);
-  const argv = [path.join(root, "src", "tool-result-read.mjs"), handle[1], "--store", store ? store[1] : fallbackStore];
+  const cursor = /--cursor\s+['"]?([A-Za-z0-9_-]+)['"]?/u.exec(command);
+  const index = /--index\s+(\d+)/u.exec(command);
+  // The store is always this run's archive directory; a model-supplied path is
+  // ignored so a probe can never read outside its own sandbox.
+  const argv = [path.join(root, "src", "tool-result-read.mjs"), handle[1], "--store", fallbackStore];
   const found = findArg ? (findArg[1] ?? findArg[2] ?? findArg[3]) : null;
   if (found) argv.push("--find", found);
   if (offset) argv.push("--offset", offset[1]);
   if (limit) argv.push("--limit", limit[1]);
+  if (cursor) argv.push("--cursor", cursor[1]);
+  if (index) argv.push("--index", index[1]);
   if (/--scope-search/u.test(command)) argv.push("--scope-search");
   return argv;
 }
@@ -384,6 +403,8 @@ try {
   const receipt = parseItem(treatment2.body, "old-proof");
   gates.receiptPresent = typeof receipt === "string";
   gates.receiptShrank = typeof receipt === "string" && Buffer.byteLength(receipt) < Buffer.byteLength(PAYLOAD) / 10;
+  const payloadDigest = createHash("sha256").update(PAYLOAD, "utf8").digest("hex");
+  gates.receiptNamesDigest = typeof receipt === "string" && receipt.includes(payloadDigest);
   gates.receiptOmitsMidFact = typeof receipt === "string" && !receipt.includes(MID_FACT);
 
   // Quality: ask for a fact that exists only in the middle of the archive.
@@ -405,7 +426,7 @@ try {
   let otherCalls = 0;
   let rounds = 0;
   let q1 = null;
-  while (rounds < 4) {
+  while (rounds < 6) {
     const turn = await treatmentRun(conversation, `Q${rounds + 1}`);
     if (rounds === 0) q1 = turn;
     lastQualityBody = Buffer.byteLength(turn.body);
@@ -415,33 +436,42 @@ try {
     finalText += `
 ${turn.call.text}`;
     if (finalText.includes(MID_FACT)) break;
-    const call = turn.call.toolCalls[0];
-    if (!call) break;
-    let command = null;
-    try {
-      command = JSON.parse(call.arguments).cmd;
-    } catch {
-      command = null;
-    }
-    const argv = archiveReadArguments(command, path.join(runState, "retained-tool-results"));
-    let output;
-    if (argv) {
+    const calls = turn.call.toolCalls.slice(0, 3);
+    if (!calls.length) break;
+    const outputs = [];
+    for (const call of calls) {
+      let command = null;
       try {
-        output = execFileSync(process.execPath, argv, { encoding: "utf8" });
-        reads += 1;
-        readLog.push({ args: argv.slice(2, 8), head: output.slice(0, 200), hadFact: output.includes(MID_FACT) });
-      } catch (error) {
-        output = `archive reader failed: ${String(error?.stderr || error?.message || error)}`;
-        readFailures += 1;
+        command = JSON.parse(call.arguments).cmd;
+      } catch {
+        command = null;
       }
-    } else {
-      output = "bench: this probe executes only tool-result-read.mjs. Use it to read the archived result.";
-      otherCalls += 1;
+      const argv = archiveReadArguments(command, path.join(runState, "retained-tool-results"));
+      let output;
+      if (argv) {
+        try {
+          output = execFileSync(process.execPath, argv, { encoding: "utf8" });
+          reads += 1;
+          readLog.push({ args: argv.slice(2, 8), head: output.slice(0, 200), hadFact: output.includes(MID_FACT) });
+        } catch (error) {
+          output = `archive reader failed: ${String(error?.stderr || error?.message || error)}`;
+          readFailures += 1;
+        }
+      } else {
+        output = "bench: this probe executes only tool-result-read.mjs. Use it to read the archived result.";
+        otherCalls += 1;
+      }
+      outputs.push({ call, output });
     }
     conversation = [
       ...conversation,
-      { type: "function_call", call_id: call.callId || `q-${rounds}`, name: call.name, arguments: call.arguments },
-      { type: "function_call_output", call_id: call.callId || `q-${rounds}`, output },
+      ...(turn.call.text.trim()
+        ? [{ type: "message", role: "assistant", content: [{ type: "output_text", text: turn.call.text }] }]
+        : []),
+      ...outputs.flatMap(({ call, output }) => [
+        { type: "function_call", call_id: call.callId || `q-${rounds}`, name: call.name, arguments: call.arguments },
+        { type: "function_call_output", call_id: call.callId || `q-${rounds}`, output },
+      ]),
     ];
     rounds += 1;
   }
@@ -453,11 +483,8 @@ ${turn.call.text}`;
   reportQuality = { rounds, archiveReads: reads, readFailures, readLog, unrelatedCalls: otherCalls, answered: finalText.includes(MID_FACT), finalText };
 
   // Control: the same question with the payload still in context.
-  const controlQuestionInput = [
-    ...baseInput.slice(0, -1),
-    { type: "message", role: "user", content: [{ type: "input_text", text: question }] },
-  ];
-  const controlAnswer = await controlRun(controlQuestionInput, "C1");
+  // Matched control: byte-identical to the aged question turn, but aging off.
+  const controlAnswer = await controlRun(qualityInput, "C1");
   gates.controlAnsweredCorrectFact = controlAnswer.call.text.includes(MID_FACT);
   gates.controlNeededNoRead = controlAnswer.call.toolCalls.length === 0;
 
@@ -497,10 +524,14 @@ ${turn.call.text}`;
         : 0,
     note: "Aging removes cached tokens and can add uncached ones. Input cost falls only if a cached token costs more than breakEvenCachedPriceRatio percent of an uncached one.",
   };
+  gates.controlTurnOneWasCold = (control1.call.cachedInputTokens ?? 0) === 0;
   report.coldBound = {
+    controlTurnOneCachedTokens: control1.call.cachedInputTokens,
     observedUncachedTokensSaved: uncached(control1.call) - uncached(treatment2.call),
     allInputAtUncachedPriceTokensSaved: control1.call.inputTokens - treatment2.call.inputTokens,
-    note: "Control turn 1 is genuinely uncached because the payload seed is unique per run. The treatment turn is already effectively uncached.",
+    note: `Control turn 1 must be uncached for this bound to mean anything; it reported ${control1.call.cachedInputTokens} cached tokens.`,
+    breakEvenCachedPriceRatio: report.warmCache.breakEvenCachedPriceRatio,
+    payloadKb,
   };
   report.conversation = {
     inputTokensSaved: control1.call.inputTokens + control2.call.inputTokens - (primed.call.inputTokens + treatment2.call.inputTokens),
