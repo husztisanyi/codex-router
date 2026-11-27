@@ -51,7 +51,7 @@ const payloadKb = Number(flagValue("--payload-kb", 200));
 const upstreamPort = Number(flagValue("--upstream-port", 4211));
 // Appends a closing instruction to the USER turn only: a developer message would
 // change the recovery scope hash and re-send the payload.
-const concludeHint = args.includes("--conclude-hint");
+const hintMode = args.includes("--conditional-hint") ? "conditional" : args.includes("--conclude-hint") ? "naive" : "none";
 const sourceState = path.resolve(
   flagValue("--from-state-dir", process.env.MODEL_ROUTER_STATE_DIR || process.env.CODEX_ROUTER_STATE_DIR || path.join(os.homedir(), ".codex", "codex-router")),
 );
@@ -127,8 +127,10 @@ writeFileSync(path.join(runState, "caller-secret"), callerSecret, { encoding: "u
 
 // ------------------------------------------------------------------ payload
 
-const LINE = "deterministic-tool-output-0123456789\n";
+// Unique per run: a repeated 48 KiB payload otherwise stays partly cached and
 const SEED = randomUUID();
+// the cold-bound gate can never pass.
+const LINE = `deterministic-tool-output-${SEED.slice(0, 8)}-0123456789\n`;
 const TAIL_FACT = `tail-fact-${randomUUID().slice(0, 8)}`;
 const MID_LABEL = "MID_FACT=";
 const MID_FACT = randomUUID().slice(0, 12);
@@ -411,10 +413,13 @@ try {
   gates.receiptOmitsMidFact = typeof receipt === "string" && !receipt.includes(MID_FACT);
 
   // Quality: ask for a fact that exists only in the middle of the archive.
-  const question = `Report the exact value that follows ${MID_LABEL} in the old proof output, or reply NOT_AVAILABLE if you cannot determine it. ${ARM}` +
-    (concludeHint
+const hintText =
+  hintMode === "conditional"
+    ? " If the value is not already in your context, read the archived result once with the provided reader command, then answer immediately with the value. Do not read more than once."
+    : hintMode === "naive"
       ? " When you have the value, answer immediately. Do not read the archive again once the value is in your context."
-      : "");
+      : "";
+const question = `Report the exact value that follows ${MID_LABEL} in the old proof output, or reply NOT_AVAILABLE if you cannot determine it. ${ARM}${hintText}`;
   const qualityInput = [
     ...treatmentInput.slice(0, -1),
     { type: "message", role: "user", content: [{ type: "input_text", text: question }] },
@@ -508,6 +513,7 @@ ${turn.call.text}`;
   gates.controlNeededNoRead = controlAnswer.call.toolCalls.length === 0;
 
   report.evidence = "provider-reported live A/B, upstream body captured at the router boundary";
+  report.hintMode = hintMode;
   report.model = model;
   report.minBytes = minBytes;
   report.payloadKb = payloadKb;
