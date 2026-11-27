@@ -341,7 +341,7 @@ function archiveReadArguments(command, fallbackStore) {
   const offset = /--offset\s+(\d+)/u.exec(command);
   const limit = /--limit\s+(\d+)/u.exec(command);
   const cursor = /--cursor\s+['"]?([A-Za-z0-9_-]+)['"]?/u.exec(command);
-  const index = /--index\s+(\d+)/u.exec(command);
+  const index = /--index\s+['"]?([A-Fa-f0-9]{64})['"]?/u.exec(command);
   // The store is always this run's archive directory; a model-supplied path is
   // ignored so a probe can never read outside its own sandbox.
   const argv = [path.join(root, "src", "tool-result-read.mjs"), handle[1], "--store", fallbackStore];
@@ -421,6 +421,8 @@ try {
   let finalText = "";
   let reads = 0;
   let readFailures = 0;
+  let droppedCalls = 0;
+  let syntheticIds = 0;
   const readLog = [];
   let lastQualityBody = 0;
   let otherCalls = 0;
@@ -436,7 +438,18 @@ try {
     finalText += `
 ${turn.call.text}`;
     if (finalText.includes(MID_FACT)) break;
-    const calls = turn.call.toolCalls.slice(0, 3);
+    const allCalls = turn.call.toolCalls;
+    if (allCalls.length > 3) droppedCalls += allCalls.length - 3;
+    const usedIds = new Set();
+    const calls = allCalls.slice(0, 3).map((call, position) => {
+      let id = call.callId;
+      if (!id || usedIds.has(id)) {
+        id = `q-${rounds}-${position}`;
+        syntheticIds += 1;
+      }
+      usedIds.add(id);
+      return { ...call, callId: id };
+    });
     if (!calls.length) break;
     const outputs = [];
     for (const call of calls) {
@@ -480,7 +493,7 @@ ${turn.call.text}`;
   gates.qualityModelAskedForRead = reads > 0;
   gates.qualityAnsweredCorrectFact = finalText.includes(MID_FACT);
   gates.qualityStayedOnTask = otherCalls === 0;
-  reportQuality = { rounds, archiveReads: reads, readFailures, readLog, unrelatedCalls: otherCalls, answered: finalText.includes(MID_FACT), finalText };
+  reportQuality = { rounds, archiveReads: reads, readFailures, droppedCalls, syntheticIds, readLog, unrelatedCalls: otherCalls, answered: finalText.includes(MID_FACT), finalText };
 
   // Control: the same question with the payload still in context.
   // Matched control: byte-identical to the aged question turn, but aging off.
