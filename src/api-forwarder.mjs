@@ -1005,6 +1005,25 @@ const OPENAI_API_STATELESS_REASONING_INCLUDE = "reasoning.encrypted_content";
 // call is emitted. Terra and Sol accepted this explicit bound; it also fits
 // above the catalog's 900k auto-compaction threshold within their 1.05M context.
 const OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS = 128000;
+const OPENAI_API_OUTPUT_CONTEXT_RESERVE = 2048;
+
+function openAIAPIDefaultMaxOutputTokens(model) {
+  let budget = OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS;
+  if (Number.isInteger(model?.maxOutputTokens) && model.maxOutputTokens > 0) {
+    budget = Math.min(budget, model.maxOutputTokens);
+  }
+  if (
+    Number.isInteger(model?.contextWindow) &&
+    Number.isInteger(model?.autoCompact) &&
+    model.contextWindow > model.autoCompact + OPENAI_API_OUTPUT_CONTEXT_RESERVE
+  ) {
+    budget = Math.min(
+      budget,
+      model.contextWindow - model.autoCompact - OPENAI_API_OUTPUT_CONTEXT_RESERVE,
+    );
+  }
+  return budget >= 1024 ? budget : undefined;
+}
 
 // OpenAI's public Responses API does not resolve an `rs_...` item from a
 // previous turn when that turn used `store: false`. Codex can still replay the
@@ -1210,8 +1229,9 @@ function normalizeBody(buffer, contentType, route) {
       payload.input = withoutInputMessagePhase(payload.input);
       payload.tools = ensureNamespaceDescriptions(payload.tools);
       if (provider.id === "openai-api" && payload.store === false) {
-        if (payload.max_output_tokens === undefined) {
-          payload.max_output_tokens = OPENAI_API_DEFAULT_MAX_OUTPUT_TOKENS;
+        if (payload.max_output_tokens == null) {
+          const outputBudget = openAIAPIDefaultMaxOutputTokens(model);
+          if (outputBudget !== undefined) payload.max_output_tokens = outputBudget;
         }
         const replay = retainReplayableOpenAIAPIReasoning(payload.input);
         payload.input = replay.input;

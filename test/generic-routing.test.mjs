@@ -350,7 +350,7 @@ test("a generic Responses gateway receives replayed messages without Codex's pha
   }
 });
 
-test("openai-api stateless replay drops only unresolvable reasoning references and requests encrypted reasoning", async () => {
+test("openai-api stateless replay repairs references and applies only its safe default output budget", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "openai-api-stateless-reasoning-"));
   const providersFile = path.join(directory, "generic-providers.json");
   const userModelsFile = path.join(directory, "user-models.json");
@@ -377,6 +377,18 @@ test("openai-api stateless replay drops only unresolvable reasoning references a
     providerId: "openai-api",
     upstreamId: "fixture-terra",
     priority: 100,
+    metadata: { contextWindow: 1_050_000, autoCompact: 900_000 },
+  });
+  const otherModel = userModelEntry({
+    providerId: "responses-gateway",
+    upstreamId: "fixture-other",
+    priority: 101,
+  });
+  const smallOpenAIAPIModel = userModelEntry({
+    providerId: "openai-api",
+    upstreamId: "fixture-small",
+    priority: 102,
+    metadata: { contextWindow: 65_536, autoCompact: 49_152 },
   });
   writeFileSync(providersFile, `${JSON.stringify({
     version: 1,
@@ -388,9 +400,17 @@ test("openai-api stateless replay drops only unresolvable reasoning references a
       headers: {},
       allowPrivate: true,
       enabled: true,
+    }, {
+      id: "responses-gateway",
+      displayName: "Other Responses Gateway",
+      baseUrl: `http://127.0.0.1:${upstream.port}/v1`,
+      adapter: "openai-responses",
+      headers: {},
+      allowPrivate: true,
+      enabled: true,
     }],
   }, null, 2)}\n`);
-  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model] }, null, 2)}\n`);
+  writeFileSync(userModelsFile, `${JSON.stringify({ version: 1, models: [model, otherModel, smallOpenAIAPIModel] }, null, 2)}\n`);
   const forwarderPort = await openPort();
   const forwarder = runForwarder({
     MODEL_ROUTER_API_PORT: String(forwarderPort),
@@ -454,6 +474,63 @@ test("openai-api stateless replay drops only unresolvable reasoning references a
     assert.equal(upstreamRequests.length, 2);
     assert.equal(upstreamRequests[1].body.max_output_tokens, 4096,
       "an explicit caller output limit must be preserved");
+
+    const nullBudgetResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${model.gatewayModel}`,
+        store: false,
+        max_output_tokens: null,
+        input: [user],
+      }),
+    });
+    assert.equal(nullBudgetResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 3);
+    assert.equal(upstreamRequests[2].body.max_output_tokens, 128000,
+      "JSON null is equivalent to an omitted Codex budget");
+
+    const storedResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${model.gatewayModel}`,
+        store: true,
+        input: [user],
+      }),
+    });
+    assert.equal(storedResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 4);
+    assert.equal(Object.hasOwn(upstreamRequests[3].body, "max_output_tokens"), false,
+      "stored OpenAI API requests keep their provider default");
+
+    const otherProviderResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${otherModel.gatewayModel}`,
+        store: false,
+        input: [user],
+      }),
+    });
+    assert.equal(otherProviderResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 5);
+    assert.equal(Object.hasOwn(upstreamRequests[4].body, "max_output_tokens"), false,
+      "the OpenAI API budget must not leak to another generic Responses provider");
+
+    const smallModelResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${INTERNAL_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: `responses/${smallOpenAIAPIModel.gatewayModel}`,
+        store: false,
+        input: [user],
+      }),
+    });
+    assert.equal(smallModelResponse.status, 200, forwarder.testErrors());
+    assert.equal(upstreamRequests.length, 6);
+    assert.equal(upstreamRequests[5].body.max_output_tokens, 14_336,
+      "the default reserves two thousand tokens below the model's auto-compaction boundary");
   } finally {
     await stop(forwarder);
     await close(upstream.server);

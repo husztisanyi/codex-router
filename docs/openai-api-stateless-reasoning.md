@@ -41,15 +41,20 @@ the upstream transport. It is implemented in `src/api-forwarder.mjs`.
 
 A separate large-history failure returned `incomplete_details.reason:
 max_output_tokens` for Terra Medium. A local capture endpoint proved that Codex
-sent `max_output_tokens: null` for this catalog route. The public API therefore
-used a lower model default, which medium-effort reasoning could exhaust before
-emitting visible output or a tool call.
+omitted `max_output_tokens` for this catalog route (the capture summary showed
+`null`, which means absent). The public API therefore used a lower model
+default, which medium-effort reasoning could exhaust before emitting visible
+output or a tool call.
 
 For `openai-api` stateless Responses requests only, the last-hop normalizer now
-supplies `max_output_tokens: 128000` when the caller omitted the field. The
-value is defensible for the published 900,000-token auto-compaction threshold
-inside the 1,050,000-token context window, and live probes confirmed that Terra
-accepts 32,768, 65,536, and 128,000. An explicit caller value remains unchanged.
+treats an omitted or JSON `null` value as missing and derives a safe budget. It
+uses at most 128,000 tokens, respects a discovered model output ceiling, and
+keeps a 2,048-token reserve below the model's auto-compaction boundary. Terra
+therefore receives 128,000 tokens: the published 900,000-token auto-compaction
+threshold leaves enough room inside the 1,050,000-token context. Live probes
+confirmed that Terra accepts 32,768, 65,536, and 128,000. An explicit caller
+value remains unchanged, and `store: true` or another generic provider never
+receives this default.
 
 ## Regression evidence
 
