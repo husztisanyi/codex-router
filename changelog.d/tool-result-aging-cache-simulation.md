@@ -1,0 +1,1 @@
+- **A rollout replay estimates the cache effect of tool-result aging.** `scripts/simulate-aging-cache.mjs` replays each turn with and without aging, compares the common prefix against the previous aged history, and sweeps assumed cache ratios so the cost of invalidating the provider cache is visible next to the removed input.
