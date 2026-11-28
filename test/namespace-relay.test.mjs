@@ -1036,6 +1036,28 @@ test("flattenNamespaceTools handles non-array and empty input", () => {
   assert.equal(tools.length, 1);
 });
 
+test("flattenNamespaceTools collapses duplicate provider function declarations", () => {
+  const ordinarySearch = {
+    type: "function",
+    name: "tool_search",
+    description: "An unrelated application function.",
+    parameters: { type: "object" },
+  };
+  const { tools, flattened } = flattenNamespaceTools([
+    clientToolSearchControl(),
+    ordinarySearch,
+    { ...ordinarySearch },
+    { type: "function", name: "exec_command", parameters: { type: "object" } },
+    { type: "function", name: "exec_command", parameters: { type: "object" } },
+  ]);
+  assert.equal(flattened, true);
+  assert.deepEqual(tools.map((tool) => tool.name), [
+    "codex_tool_search_1",
+    "tool_search",
+    "exec_command",
+  ]);
+});
+
 test("bounded function names stay consistent across definitions, history, choices, and restore", () => {
   const namespace = "mcp__codex_apps__github";
   const nativeName = "list_repository_pull_request_review_comments_for_branch";

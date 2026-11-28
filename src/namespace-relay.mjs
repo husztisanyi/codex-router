@@ -93,6 +93,32 @@ function providerFunctionName(tool) {
   return tool?.name ?? tool?.function?.name;
 }
 
+// Codex can hand us the same provider-visible function twice while rebuilding
+// a compacted surface. Console Go rejects the whole request when a function
+// name is repeated, even when both declarations are structurally identical.
+// Namespace collisions with distinct identities are handled by the alias table
+// above; this final pass handles repeated identities that the alias table
+// cannot distinguish. Keep the first declaration, which is the order Codex
+// advertises and the same one its tool-choice/history references expect.
+function deduplicateProviderFunctionTools(tools) {
+  if (!Array.isArray(tools)) return { tools, removed: 0 };
+  const names = new Set();
+  const unique = [];
+  let removed = 0;
+  for (const tool of tools) {
+    const name = tool?.type === "function" ? providerFunctionName(tool) : undefined;
+    if (typeof name === "string" && name) {
+      if (names.has(name)) {
+        removed += 1;
+        continue;
+      }
+      names.add(name);
+    }
+    unique.push(tool);
+  }
+  return { tools: removed > 0 ? unique : tools, removed };
+}
+
 function withProviderFunctionName(tool, name) {
   if (tool?.function?.name !== undefined) {
     return { ...tool, function: { ...tool.function, name } };
@@ -1461,7 +1487,9 @@ export function flattenNamespaceTools(
   if (spawnAgentModels.size > 0) SPAWN_AGENT_MODELS.set(namespaces, spawnAgentModels);
   if (deferredDefinitions.size > 0) DEFERRED_DEFINITIONS.set(namespaces, deferredDefinitions);
   if (toolSearchRelay) TOOL_SEARCH_RELAYS.set(namespaces, toolSearchRelay);
-  return { tools: flattened, flattened: changed, namespaces };
+  const deduplicated = deduplicateProviderFunctionTools(flattened);
+  if (deduplicated.removed > 0) changed = true;
+  return { tools: deduplicated.tools, flattened: changed, namespaces };
 }
 
 // Codex may flatten native function/custom names before sending a custom-provider

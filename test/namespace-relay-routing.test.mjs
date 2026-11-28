@@ -2508,6 +2508,30 @@ function goCompatibilityJsonBody(body) {
   return { id: "resp-go-json", status: "completed", output: goProviderCalls(body) };
 }
 
+test("OpenCode Go Responses forwards each function name only once", async () => {
+  const requestPayload = () => {
+    const payload = goCompatibilityRequestPayload(true);
+    const duplicateSearch = {
+      type: "function",
+      name: "tool_search",
+      description: "Duplicate flattened search declaration.",
+      parameters: { type: "object", properties: { query: { type: "string" } } },
+    };
+    payload.tools.unshift(duplicateSearch, { ...duplicateSearch });
+    return payload;
+  };
+  const result = await scenario(true, {
+    model: "opencode-go-responses/deepseek-v4.1-flash",
+    requestPayload,
+    sseBody: goCompatibilitySseBody,
+  });
+  const names = result.gatewayBodies[0].tools
+    .filter((tool) => tool?.type === "function")
+    .map((tool) => tool.name);
+  assert.equal(new Set(names).size, names.length, names.join(", "));
+  assert.equal(names.filter((name) => name === "tool_search").length, 1);
+});
+
 test("OpenCode Go Responses uses one bounded function-tool contract in both response modes", async () => {
   for (const stream of [true, false]) {
     const result = await scenario(stream, {
