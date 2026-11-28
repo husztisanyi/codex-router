@@ -4,7 +4,9 @@ Aktuális, letölthető laptop-snapshot: **2026-11-28**. Az alábbi tag és bran
 együtt tartalmazza az OpenAI API-s Terra/Sol útvonalat, a DeepSeek
 duplikált-eszköz javításait, a Windows PowerShell 5.1-es helyreállításokat, a
 modellválasztó rendezését és a MiniMax `invoke` szövegként szivárgó hívásainak
-helyreállítását.
+helyreállítását. Az andori telepítés ugyanezen a napon élő hatmodell-es
+elfogadáson esett át; a bizonyítékokat a
+`codex-router-andor-runtime-acceptance-20261128.md` fájl rögzíti.
 
 ## Cél
 
@@ -29,6 +31,8 @@ Az Andor PC Windows Desktop Codexében ugyanaz a modell-routing legyen használh
 - Letölthető, változatlan snapshot tag: `andor-ready-20261128`
 - GitHub forrásarchívum: https://github.com/husztisanyi/codex-router/archive/refs/tags/andor-ready-20261128.zip
 - A részletes technikai indoklás a repóban: `docs/openai-api-stateless-reasoning.md`, `docs/windows-go-pilot-patch.md` és `docs/windows-powershell-51-router-recovery.md`.
+- A 2026-11-28-i andori futási elfogadás: `docs/codex-router-andor-runtime-acceptance-20261128.md`.
+- A hasonló nyilvános javítások és azok kapcsolata: `docs/upstream-fix-research-20261128.md`.
 - A laptopos kiindulási állapot bizonyítottan futott: 4202 health `ok:true`, `degraded:[]`; a Terra-medium aktív alapérték; a katalógus 500 000/425 000-es Terra/Sol méretezést, Responses Lite-ot és standalone searchöt használt.
 - A 4211 listenere tokennel védett lehet. A token nélküli `401` önmagában nem jelenti azt, hogy a router hibás; az üzemállapot elsődleges ellenőrzése a 4202-es launcher által kezelt health végpont.
 
@@ -192,7 +196,10 @@ Használd a meglévő, ellenőrzött router-launchert. Ne indíts kézzel másod
 Elfogadási ellenőrzések:
 
 1. `/health` eredménye: `ok: true`, `degraded: []`.
-2. 4202 és 4211 figyel, a process ownership a várt launcherhez tartozik.
+2. A router és a forwarder a configban és a launcherben szereplő azonos
+   portpáron figyel, a process ownership a várt service-launcherhez tartozik.
+   A jelenlegi Andor telepítés ezt szándékosan a 4222/4203 páron teszi; más
+   gépen a generált 4202/4211 érték is helyes, ha minden réteg egyezik.
 3. A model pickerben látható a négy OpenCode Go modell, az Andor local route, a Terra (api), Sol (api), valamint a natív OpenAI modellek.
 4. Terra és Sol esetén a selector mutatja a low, medium, high, xhigh, max és ultra szinteket, ahol a cél Codex build támogatja őket.
 5. Terra default `medium`, Sol default `medium`.
@@ -200,6 +207,10 @@ Elfogadási ellenőrzések:
 7. A usage rekordban legyen pozitív `inputTokens`; az `estimatedInputTokens` hiányozzon, és a top-level eszközfelület legyen `providerToolCount: 0`, `providerToolSchemaBytes: 0`.
 8. A katalógus és a runtime user model context/compaction/search értékei egyezzenek.
 9. Ne állítsd le a routert aktív modellhívás közben. Ha restart kell, előbb várd meg az idle állapotot.
+10. `service.mjs install` után a scheduled task legyen `Running` és
+    `enabled:true`; a `service.mjs status --json` eredménye pedig
+    `{"installed":true,"loaded":true,"state":"running"}`. A task XML-jét a
+    változtatás előtt mentsd a state `backups` könyvtárába.
 
 ### 9. Rollback
 

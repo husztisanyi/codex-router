@@ -1,0 +1,1 @@
+- **Documented the verified Andor router rollout and public fix lineage.** The handoff now records the protected OpenAI API credential repair, all six live model routes, DeepSeek multi-round tool use, the repaired Windows service task, and links to comparable Responses, tool-search, and PowerShell 5.1 fixes.
