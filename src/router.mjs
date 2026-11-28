@@ -1352,7 +1352,9 @@ function consoleGoCompatibleInput(input, route) {
   // whole turn. The current top-level tool list is authoritative for this
   // adapter. Consume the update locally, then remove it from provider input.
   const providerInput = Array.isArray(input)
-    ? input.filter((item) => item?.type !== "additional_tools")
+    ? input.filter(
+        (item) => item?.type !== "additional_tools" || item?.role !== "developer",
+      )
     : input;
   if (!CONSOLE_GO_COLLABORATION_UPSTREAMS.has(route?.upstreamModel)) {
     return providerInput;

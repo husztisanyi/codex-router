@@ -7817,10 +7817,15 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
   const pageEvent = (name, output, namespace = "agent") => ({
     type: "function_call_output", namespace, call_id: null, name, output,
   });
-  const send = (input) => fetch(`${routerBase(routerPort)}/responses`, {
+  const send = (input, tools) => fetch(`${routerBase(routerPort)}/responses`, {
     method: "POST",
     headers: { Authorization: "Bearer CHATGPT_SESSION_TOKEN", "Content-Type": "application/json" },
-    body: JSON.stringify({ model: "opencode-go-responses/deepseek-v4.1-flash", stream: false, input }),
+    body: JSON.stringify({
+      model: "opencode-go-responses/deepseek-v4.1-flash",
+      stream: false,
+      input,
+      ...(tools ? { tools } : {}),
+    }),
   });
   try {
     await waitFor(`http://127.0.0.1:${forwarderPort}/health`, forwarder, {
@@ -7828,17 +7833,49 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
     });
     await waitFor(`${routerBase(routerPort)}/models`, router);
     const firstInput = userMessage("Say OK");
+    const toolSearch = {
+      type: "function",
+      name: "tool_search",
+      description: "Search tools",
+      parameters: { type: "object", properties: { query: { type: "string" } } },
+    };
     const additionalTools = {
       type: "additional_tools",
       role: "developer",
       tools: [{ type: "tool_search", execution: "client", parameters: { type: "object" } }],
     };
-    const first = await send([additionalTools, firstInput]);
+    const toolSearchCall = {
+      type: "function_call",
+      call_id: "call_tool_search",
+      name: "tool_search",
+      arguments: '{"query":"router"}',
+    };
+    const toolSearchOutput = {
+      type: "function_call_output",
+      call_id: "call_tool_search",
+      output: '{"tools":[]}',
+    };
+    const first = await send([
+      additionalTools,
+      toolSearchCall,
+      toolSearchOutput,
+      firstInput,
+    ], [toolSearch]);
     assert.equal(first.status, 200, await first.clone().text());
     assert.equal(
       upstreamRequests[0].input.some((item) => item?.type === "additional_tools"),
       false,
       "OpenCode Go must not lower persisted additional_tools into duplicate provider declarations",
+    );
+    assert.equal(
+      upstreamRequests[0].tools.filter((tool) => (tool.name ?? tool.function?.name) === "tool_search").length,
+      1,
+      "the final provider tool list must contain one tool_search declaration",
+    );
+    assert.equal(
+      upstreamRequests[0].input.filter((item) => item?.call_id === "call_tool_search").length,
+      2,
+      "the search call and its output must remain in provider history",
     );
     const assistant = (await first.json()).output[0];
     const followup = userMessage("What model are you?");
