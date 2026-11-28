@@ -7844,6 +7844,11 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
       role: "developer",
       tools: [{ type: "tool_search", execution: "client", parameters: { type: "object" } }],
     };
+    const malformedAdditionalTools = {
+      type: "additional_tools",
+      role: "developer",
+      tools: null,
+    };
     const toolSearchCall = {
       type: "function_call",
       call_id: "call_tool_search",
@@ -7857,15 +7862,19 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
     };
     const first = await send([
       additionalTools,
+      malformedAdditionalTools,
       toolSearchCall,
       toolSearchOutput,
       firstInput,
     ], [toolSearch]);
     assert.equal(first.status, 200, await first.clone().text());
-    assert.equal(
-      upstreamRequests[0].input.some((item) => item?.type === "additional_tools"),
-      false,
-      "OpenCode Go must not lower persisted additional_tools into duplicate provider declarations",
+    const forwardedAdditionalTools = upstreamRequests[0].input.filter(
+      (item) => item?.type === "additional_tools",
+    );
+    assert.deepEqual(
+      forwardedAdditionalTools,
+      [malformedAdditionalTools],
+      "only structurally valid developer additional_tools updates may be consumed locally",
     );
     assert.equal(
       upstreamRequests[0].tools.filter((tool) => (tool.name ?? tool.function?.name) === "tool_search").length,

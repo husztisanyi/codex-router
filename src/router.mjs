@@ -1353,7 +1353,10 @@ function consoleGoCompatibleInput(input, route) {
   // adapter. Consume the update locally, then remove it from provider input.
   const providerInput = Array.isArray(input)
     ? input.filter(
-        (item) => item?.type !== "additional_tools" || item?.role !== "developer",
+        (item) =>
+          item?.type !== "additional_tools" ||
+          item?.role !== "developer" ||
+          !Array.isArray(item.tools),
       )
     : input;
   if (!CONSOLE_GO_COLLABORATION_UPSTREAMS.has(route?.upstreamModel)) {
