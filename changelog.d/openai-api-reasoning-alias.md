@@ -1,0 +1,1 @@
+- **Collapse equivalent Responses reasoning aliases before forwarding.** Codex live probes can send both `reasoning.effort` and `reasoning_effort`; equal values now become the canonical nested field so OpenAI API models accept the request, while conflicting values still fail closed.

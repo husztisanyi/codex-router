@@ -7,6 +7,7 @@ import {
   createResponsesJsonTransform,
   createResponsesStreamTransform,
   normalizeOpenAIRequest,
+  normalizeResponsesReasoningAliases,
 } from "../src/openai-adapters.mjs";
 
 async function transformText(transform, chunks) {
@@ -81,6 +82,28 @@ test("Responses requests normalize legacy aliases without dropping fields", () =
   assert.throws(() => normalizeOpenAIRequest({ model: "m", tools: {} }), /tools must be an array/);
 });
 
+test("Responses reasoning aliases collapse only when their values agree", () => {
+  assert.deepEqual(
+    normalizeResponsesReasoningAliases({
+      reasoning: { effort: "medium" },
+      reasoning_effort: "medium",
+    }),
+    { reasoning: { effort: "medium" } },
+  );
+  assert.deepEqual(
+    normalizeResponsesReasoningAliases({ reasoning_effort: "high" }),
+    { reasoning: { effort: "high" } },
+  );
+  assert.throws(
+    () => normalizeOpenAIRequest(normalizeResponsesReasoningAliases({
+      model: "responses-model",
+      input: "test",
+      reasoning: { effort: "medium" },
+      reasoning_effort: "high",
+    })),
+    /Use either reasoning or reasoning_effort, not both/,
+  );
+});
 test("Responses normalization sends each provider tool name once across declaration types", () => {
   const first = {
     type: "function",

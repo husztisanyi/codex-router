@@ -342,6 +342,30 @@ function normalizeResponseBody(payload, flatToNative) {
   return next;
 }
 
+// Codex can emit both the legacy flat effort and the Responses-native nested
+// effort while probing or switching a model. They are aliases on this wire
+// contract, so collapse an equal pair before the strict normalizer rejects it.
+// A disagreement stays untouched and is rejected below instead of silently
+// choosing one value.
+export function normalizeResponsesReasoningAliases(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
+  if (payload.reasoning_effort === undefined) return payload;
+  if (payload.reasoning === undefined) {
+    payload.reasoning = { effort: payload.reasoning_effort };
+    delete payload.reasoning_effort;
+    return payload;
+  }
+  if (!payload.reasoning || typeof payload.reasoning !== "object" || Array.isArray(payload.reasoning)) {
+    return payload;
+  }
+  if (payload.reasoning.effort === undefined) {
+    payload.reasoning = { ...payload.reasoning, effort: payload.reasoning_effort };
+  }
+  if (payload.reasoning.effort === payload.reasoning_effort) {
+    delete payload.reasoning_effort;
+  }
+  return payload;
+}
 function parseFrame(frame) {
   const lines = frame.replace(/\r/g, "").split("\n");
   const data = [];

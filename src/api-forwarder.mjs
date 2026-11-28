@@ -80,6 +80,7 @@ import {
   createResponsesJsonTransform,
   createResponsesStreamTransform,
   normalizeOpenAIRequest,
+  normalizeResponsesReasoningAliases,
 } from "./openai-adapters.mjs";
 import { threadIdFromHeaders } from "./codex-session-names.mjs";
 import { applyOpenCodeSessionHeaders, isOpenCodeProvider } from "./opencode-session.mjs";
@@ -1231,6 +1232,7 @@ function normalizeBody(buffer, contentType, route) {
       delete payload.reasoning_effort;
       delete payload.thinking;
     }
+    payload = normalizeResponsesReasoningAliases(payload);
     payload = normalizeOpenAIRequest(payload);
     payload = normalizeAzureOpenAIResponsesRequest(payload, { providerId: model.provider, route });
     if (usesDeepSeekResponses(model) && payload.reasoning.effort !== "none" &&
