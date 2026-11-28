@@ -81,6 +81,27 @@ test("Responses requests normalize legacy aliases without dropping fields", () =
   assert.throws(() => normalizeOpenAIRequest({ model: "m", tools: {} }), /tools must be an array/);
 });
 
+test("Responses normalization sends each function tool name once", () => {
+  const first = {
+    type: "function",
+    name: "tool_search",
+    description: "first declaration wins",
+    parameters: { type: "object", properties: { query: { type: "string" } } },
+  };
+  const duplicate = {
+    type: "function",
+    name: "tool_search",
+    description: "stale duplicate",
+    parameters: { type: "object", properties: { ignored: { type: "string" } } },
+  };
+  const hosted = { type: "web_search" };
+  const output = normalizeOpenAIRequest({
+    model: "responses-model",
+    input: [],
+    tools: [first, duplicate, hosted],
+  });
+  assert.deepEqual(output.tools, [first, hosted]);
+});
 test("Responses input stays lossless and invalid tool lifecycle fails closed", () => {
   const input = {
     model: "responses-model",

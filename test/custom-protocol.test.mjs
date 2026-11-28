@@ -77,7 +77,7 @@ test("custom Responses endpoint metadata must match its conversational protocol"
   assert.match(result.stderr, /must support its provider's conversational endpoint/);
 });
 
-test("custom Responses forwarder sends /responses, preserves tool schema and isolates credentials", async () => {
+test("custom Responses forwarder sends /responses, deduplicates function tools and isolates credentials", async () => {
   let observed;
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
@@ -104,15 +104,16 @@ test("custom Responses forwarder sends /responses, preserves tool schema and iso
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     assert.ok(ready, errors);
+    const firstTool = { type: "function", name: "check", description: "first", parameters: { type: "object", properties: {} } };
     const body = { model: `responses/${sample.gatewayModel}`, input: [{ role: "user", content: "test" }],
-      tools: [{ type: "function", name: "check", parameters: { type: "object", properties: {} } }], stream: false };
+      tools: [firstTool, { ...firstTool, description: "stale duplicate" }], stream: false };
     const response = await fetch(`http://127.0.0.1:${port}/v1/responses`, { method: "POST",
       headers: { authorization: `Bearer ${internal}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     assert.equal(response.status, 200, await response.text());
     assert.equal(observed.path, "/v1/responses");
     assert.equal(observed.auth, "Bearer test-upstream-only-key");
     assert.equal(observed.body.model, sample.upstreamModel);
-    assert.deepEqual(observed.body.tools, body.tools);
+    assert.deepEqual(observed.body.tools, [firstTool]);
     assert.ok(observed.body.input);
     assert.equal(observed.body.messages, undefined);
     const wrong = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: "POST",

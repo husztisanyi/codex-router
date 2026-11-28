@@ -206,6 +206,28 @@ function normalizeTool(tool) {
   return { ...rest, name: fn.name, ...(fn.description !== undefined ? { description: fn.description } : {}), ...(fn.parameters !== undefined ? { parameters: fn.parameters } : {}), ...(fn.strict !== undefined ? { strict: fn.strict } : {}) };
 }
 
+// Codex and the router can each flatten a compacted tool surface. A strict
+// Responses gateway rejects the whole turn if the final declaration list has
+// two functions with the same provider-visible name. This is the last common
+// normalization boundary before the provider, so keep the first declaration
+// and preserve the order and every non-function tool type.
+function deduplicateFunctionTools(tools) {
+  const seen = new Set();
+  const unique = [];
+  let changed = false;
+  for (const tool of tools) {
+    const name = tool?.type === "function" ? tool.name : undefined;
+    if (typeof name === "string" && name) {
+      if (seen.has(name)) {
+        changed = true;
+        continue;
+      }
+      seen.add(name);
+    }
+    unique.push(tool);
+  }
+  return changed ? unique : tools;
+}
 function normalizeToolChoice(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   if (value.type !== "function" || !value.function) return clone(value);
@@ -274,7 +296,7 @@ function normalizeResponsesRequest(payload) {
   if (next.tools !== undefined && !Array.isArray(next.tools)) {
     throw adapterError("tools must be an array.");
   }
-  if (Array.isArray(next.tools)) next.tools = next.tools.map(normalizeTool);
+  if (Array.isArray(next.tools)) next.tools = deduplicateFunctionTools(next.tools.map(normalizeTool));
   if (next.tool_choice !== undefined) next.tool_choice = normalizeToolChoice(next.tool_choice);
   if (next.reasoning_effort !== undefined) {
     if (next.reasoning !== undefined) throw adapterError("Use either reasoning or reasoning_effort, not both.");
