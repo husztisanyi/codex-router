@@ -9,6 +9,7 @@ import {
   parseLeakedToolCalls,
   usesHy4NonceMarkup,
   usesLeakedToolCallRecovery,
+  usesMiniMaxInvokeMarkup,
 } from "../src/leaked-tool-call-recovery.mjs";
 
 const N = "6124c78e";
@@ -30,6 +31,21 @@ const LIVE_REASONING =
   `<arg_key:${N}>workdir</arg_key:${N}>` +
   `<arg_value:${N}>/Users/ziwenxu/Desktop/Code/EarthOnline</arg_value:${N}>` +
   `</tool_call:${N}></tool_calls:${N}>`;
+
+// Captured verbatim from rollout 01a21211-df50-7ad0-94ab-e8defc311f0c
+// (opencode-go-responses/minimax-m3.1-flash). The provider reported HTTP 200,
+// but Codex rendered this control syntax as the assistant's final answer.
+const MINIMAX_LIVE =
+  ']<]minimax[>[<invoke name="exec_command">]' +
+  '<]minimax[>[<cmd>ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
+  '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
+  'openclaw plugins --help 2>&1 | head -40\']' +
+  '<]minimax[>[</cmd>]' +
+  '<]minimax[>[<yield_time_ms>20000]' +
+  '<]minimax[>[</yield_time_tokens>2500]' +
+  '<]minimax[>[</max_output_tokens>2500]' +
+  '<]minimax[>[</max_output_tokens>]' +
+  '<]minimax[>[</invoke>';
 
 function block(event, sep = "\n\n") {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}${sep}`;
@@ -95,6 +111,109 @@ test("parses the live capture into the two calls the model meant to make", () =>
     cmd: 'grep -n "turnRate" src/pedestrians.js',
     workdir: "/Users/ziwenxu/Desktop/Code/EarthOnline",
   });
+});
+
+test("parses the MiniMax invoke leak into one executable command", () => {
+  const parsed = parseLeakedToolCalls(MINIMAX_LIVE);
+  assert.ok(parsed);
+  assert.equal(parsed.cleaned, "");
+  assert.equal(parsed.calls.length, 1);
+  assert.equal(parsed.calls[0].name, "exec_command");
+  assert.deepEqual(JSON.parse(parsed.calls[0].arguments), {
+    cmd:
+      'ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
+      '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
+      'openclaw plugins --help 2>&1 | head -40\'',
+    yield_time_ms: 20000,
+  });
+});
+
+test("a fragmented MiniMax control span becomes a real function call", async () => {
+  const stream =
+    block({ type: "response.output_text.delta", output_index: 0, delta: MINIMAX_LIVE }) +
+    block({ type: "response.output_text.done", output_index: 0, text: MINIMAX_LIVE }) +
+    block({
+      type: "response.output_item.done",
+      output_index: 0,
+      item: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: MINIMAX_LIVE }],
+      },
+    }) +
+    block({ type: "response.completed", response: { id: "r", output: [] } });
+  for (const chunkSize of [0, 1, 7, 64, 4096]) {
+    const { body, transform } = await run(stream, { chunkSize });
+    assert.equal(transform.recoveredCalls(), 1, `chunkSize=${chunkSize}`);
+    assert.equal(functionCalls(body).length, 1, `chunkSize=${chunkSize}`);
+    assert.equal(functionCalls(body)[0].name, "exec_command");
+    assert.deepEqual(JSON.parse(functionCalls(body)[0].arguments), {
+      cmd:
+        'ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
+        '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
+        'openclaw plugins --help 2>&1 | head -40\'',
+      yield_time_ms: 20000,
+    });
+    assert.ok(!body.includes("<]minimax[>["), `chunkSize=${chunkSize}`);
+    assert.ok(!body.includes("<invoke"), `chunkSize=${chunkSize}`);
+  }
+});
+
+test("malformed MiniMax invoke markup is relayed instead of executed", () => {
+  assert.equal(
+    parseLeakedToolCalls('prose ]<]minimax[>[<invoke name="exec_command"><cmd>ls</cmd>'),
+    undefined,
+  );
+  assert.equal(
+    parseLeakedToolCalls(
+      ']<]minimax[>[<invoke name="not a tool">' +
+      '<cmd>ls</cmd>]<]minimax[>[</invoke>',
+    ),
+    undefined,
+  );
+  assert.equal(
+    parseLeakedToolCalls(
+      ']<]minimax[>[<invoke name="exec_command">' +
+      ']<]minimax[>[<cmd>ls</bogus>]<]minimax[>[</invoke>',
+    ),
+    undefined,
+    "a mismatched argument close must not execute",
+  );
+  assert.equal(
+    parseLeakedToolCalls(
+      ']<]minimax[>[<invoke name="exec_command">' +
+      '<cmd>ls</cmd>]<]minimax[>[</invoke>',
+    ),
+    undefined,
+    "inner control tags must carry the MiniMax sentinel",
+  );
+  assert.equal(parseLeakedToolCalls("<]minimax[>[<invoke name=\"exec_command\">"), undefined);
+});
+
+test("the terminal snapshot is cleaned and mirrors the recovered call", async () => {
+  const message = {
+    id: "msg_terminal_leak",
+    type: "message",
+    role: "assistant",
+    content: [{ type: "output_text", text: MINIMAX_LIVE }],
+  };
+  const stream = block({
+    type: "response.completed",
+    response: { id: "r", output: [message] },
+  });
+  const { body, transform } = await run(stream, { chunkSize: 1 });
+  assert.equal(transform.recoveredCalls(), 1);
+  assert.equal(functionCalls(body).length, 1);
+  assert.equal(functionCalls(body)[0].output_index, 1);
+  assert.ok(!body.includes("<]minimax[>["));
+  assert.ok(!body.includes("<invoke"));
+  const completed = events(body).find((event) => event.type === "response.completed");
+  assert.equal(
+    completed.response.output.filter((item) => item.type === "function_call").length,
+    1,
+  );
+  const stored = completed.response.output.find((item) => item.id === message.id);
+  assert.equal(stored.content[0].text, "");
 });
 
 test("parses the shape the tool probe captured on the commandcode route", () => {
@@ -492,12 +611,26 @@ test("a stream that ends without a terminal event still hands over its calls", a
   assert.equal(functionCalls(body).length, 2);
 });
 
-test("recovery is offered to Hy4 routes and to nothing else", () => {
-  // This markup is Hy4's own tool-call syntax. Scanning every routed provider's
-  // text for it would make prose that merely *quotes* it -- a diff, a web page,
-  // this repository's own source -- into executed tool calls.
+test("recovery is offered only to the model family that owns each syntax", () => {
+  // Scanning every routed provider's text for either markup would make prose
+  // that merely quotes it -- a diff, a web page, this repository's own source --
+  // into executable tool calls.
   for (const upstreamModel of ["hy4-preview", "tencent/hy4-preview"]) {
-    assert.equal(usesLeakedToolCallRecovery({ upstreamModel }), true, upstreamModel);
+    const route = { upstreamModel };
+    assert.equal(usesHy4NonceMarkup(route), true, upstreamModel);
+    assert.equal(usesMiniMaxInvokeMarkup(route), false, upstreamModel);
+    assert.equal(usesLeakedToolCallRecovery(route), true, upstreamModel);
+  }
+  for (const upstreamModel of ["minimax-m3.1-flash", "minimax-m3"]) {
+    const slug = `opencode-go-responses/${upstreamModel}`;
+    for (const route of [
+      { slug },
+      { provider: "opencode-go-responses", upstreamModel },
+    ]) {
+      assert.equal(usesMiniMaxInvokeMarkup(route), true, JSON.stringify(route));
+      assert.equal(usesHy4NonceMarkup(route), false, JSON.stringify(route));
+      assert.equal(usesLeakedToolCallRecovery(route), true, JSON.stringify(route));
+    }
   }
   for (const route of [
     null,
@@ -509,11 +642,17 @@ test("recovery is offered to Hy4 routes and to nothing else", () => {
     { upstreamModel: "moonshotai/kimi-k2.6" },
     { upstreamModel: "evil-hy4-preview-x" },
     { upstreamModel: "hy4-preview-turbo" },
+    { slug: "opencode-go-responses/minimax-m3.1-flash-extra" },
+    { provider: "opencode-go-responses", upstreamModel: "minimax-m3.1-flash-extra" },
+    { provider: "opencode-go-responses", upstreamModel: "minimax-m3.1" },
+    { provider: "opencode-go-responses", upstreamModel: "minimax-m3-flash" },
+    { provider: "opencode-go-responses", upstreamModel: "vendor/minimax-m3" },
+    { provider: "opencode-go-responses", upstreamModel: "minimax/minimax-m3.1-flash" },
+    { provider: "opencode-go", upstreamModel: "minimax-m3.1-flash" },
+    { provider: "other-provider", upstreamModel: "minimax-m3.1-flash" },
   ]) {
     assert.equal(usesLeakedToolCallRecovery(route), false, JSON.stringify(route));
   }
-  // The reasoning-tag stripper reads the same gate for `</think:NONCE>` (#654),
-  // so the two must never drift apart.
   for (const route of [{ upstreamModel: "tencent/hy4-preview" }, { upstreamModel: "glm-5.3" }, null]) {
     assert.equal(usesHy4NonceMarkup(route), usesLeakedToolCallRecovery(route), JSON.stringify(route));
   }

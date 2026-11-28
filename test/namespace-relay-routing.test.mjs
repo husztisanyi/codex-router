@@ -3370,6 +3370,81 @@ test("a routed turn whose tool calls leaked into the reasoning channel still run
   assert.equal(blank.phase, "commentary");
 });
 
+test("MiniMax native invoke text is recovered as a routed exec_command call", async () => {
+  // Live capture from rollout 01a21211: the provider returned HTTP 200, but
+  // these MiniMax control tokens arrived as the assistant's final text.
+  const leaked =
+    ']<]minimax[>[<invoke name="exec_command">]' +
+    '<]minimax[>[<cmd>openclaw --help 2>&1 | head -40]' +
+    '<]minimax[>[</cmd>]' +
+    '<]minimax[>[<yield_time_ms>20000]' +
+    '<]minimax[>[</yield_time_tokens>2500]' +
+    '<]minimax[>[</max_output_tokens>2500]' +
+    '<]minimax[>[</max_output_tokens>]' +
+    '<]minimax[>[</invoke>';
+  const message = {
+    id: "msg_minimax_leak",
+    type: "message",
+    role: "assistant",
+    status: "completed",
+    content: [{ type: "output_text", text: leaked }],
+  };
+  const result = await scenario(true, {
+    model: "opencode-go-responses/minimax-m3.1-flash",
+    requestPayload: (stream, model) => ({
+      model,
+      stream,
+      input: "Check the installed OpenClaw help.",
+      tools: [{
+        type: "function",
+        name: "exec_command",
+        parameters: {
+          type: "object",
+          properties: { cmd: { type: "string" } },
+          required: ["cmd"],
+          additionalProperties: false,
+        },
+      }],
+    }),
+    sseBody: () => [
+      sseEvent({ type: "response.created", response: { id: "resp_minimax_leak" } }),
+      sseEvent({
+        type: "response.output_item.added",
+        output_index: 0,
+        item: { ...message, content: [] },
+      }),
+      sseEvent({
+        type: "response.output_text.delta",
+        output_index: 0,
+        item_id: message.id,
+        delta: leaked,
+      }),
+      sseEvent({
+        type: "response.output_text.done",
+        output_index: 0,
+        item_id: message.id,
+        text: leaked,
+      }),
+      sseEvent({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: message,
+      }),
+      sseEvent({ type: "response.completed", response: { id: "resp_minimax_leak", output: [] } }),
+      "data: [DONE]\n\n",
+    ].join(""),
+  });
+  const calls = [...functionCallsFromSse(result.clientBody).values()];
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].name, "exec_command");
+  assert.deepEqual(JSON.parse(calls[0].arguments), {
+    cmd: "openclaw --help 2>&1 | head -40",
+    yield_time_ms: 20000,
+  });
+  assert.ok(!result.clientBody.includes("<]minimax[>["));
+  assert.ok(!result.clientBody.includes("<invoke"));
+});
+
 test("hy4's prior reasoning is replayed as thinking, never as its own visible prose", async () => {
   // Rollout 01a0928e (opencode-go hy4-preview, 12 September 2026): once the
   // model's past reasoning was replayed to it as ordinary assistant text, it

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Transform } from "node:stream";
 
-// Tencent Hy4 Preview has a native tool-call syntax of its own. When a serving
-// stack fails to parse it, the model's calls arrive as ordinary *text* on the
-// reasoning channel and nothing reaches the `tool_calls` array, so LiteLLM's
-// chat-completions -> Responses bridge relays a reasoning item followed by an
-// assistant message with empty content and no `function_call`:
+// Some routed model families have a native tool-call syntax of their own. When
+// a serving stack fails to parse it, the calls arrive as ordinary text and
+// nothing reaches the `tool_calls` array. Hy4 Preview writes its syntax on the
+// reasoning channel; MiniMax M3 on OpenCode Go Responses emitted it as the
+// assistant's final answer. In both cases Codex would otherwise show raw
+// control markup instead of running the call:
 //
 //   ...Let me keep reading the behavior code while it comes up.
 //   <tool_calls:6124c78e><tool_call:6124c78e>exec_command
@@ -33,13 +34,12 @@ import { Transform } from "node:stream";
 // dropped rather than relayed as half a tag. The item's own text is cleaned
 // independently, so the transcript still carries what the model wrote.
 
-// Hy4 Preview is the only family that emits this syntax, so it is the only one
-// whose text is reinterpreted. Scanning every routed provider would make any
-// prose that merely *quotes* the markup -- a diff, a web page, this repository's
-// own source -- into executed tool calls, which is a prompt-injection channel
-// rather than a repair. `upstreamModel` carries it on every shipped route
-// (`hy4-preview` on opencode Go, `tencent/hy4-preview` elsewhere), including
-// the Command Code route that ships no `requestProfile`.
+// Each syntax is gated to the family that owns it. Scanning every routed
+// provider would make any prose that merely *quotes* the markup -- a diff, a
+// web page, this repository's own source -- into executed tool calls, which is
+// a prompt-injection channel rather than a repair. `upstreamModel` carries the
+// family on every shipped route: Hy4 uses `hy4-preview` or
+// `tencent/hy4-preview`; MiniMax uses its M3 and M3.1 Flash slugs.
 //
 // The reasoning-tag stripper reads the same gate: `</think:NONCE>` (#654) is
 // this markup's reasoning delimiter, and the rule that an orphan close means
@@ -50,15 +50,45 @@ export function usesHy4NonceMarkup(route) {
   return typeof upstream === "string" && /(?:^|\/)hy4-preview$/.test(upstream);
 }
 
+// MiniMax M3 on the OpenCode Go Responses route can leak its native invoke
+// syntax as ordinary assistant text. A sibling capture exists for Hy4, but the
+// delimiter family is entirely different and must remain family-gated so prose
+// that quotes one model's markup is never executed on another route.
+const MINIMAX_RECOVERY_SLUGS = new Set([
+  "opencode-go-responses/minimax-m3",
+  "opencode-go-responses/minimax-m3.1-flash",
+]);
+const MINIMAX_RECOVERY_UPSTREAMS = new Set([
+  "minimax-m3",
+  "minimax-m3.1-flash",
+]);
+
+export function usesMiniMaxInvokeMarkup(route) {
+  if (typeof route?.slug === "string") {
+    return MINIMAX_RECOVERY_SLUGS.has(route.slug);
+  }
+  const provider = route?.provider?.id ?? route?.provider;
+  return provider === "opencode-go-responses" &&
+    MINIMAX_RECOVERY_UPSTREAMS.has(route?.upstreamModel);
+}
+
 export function usesLeakedToolCallRecovery(route) {
-  return usesHy4NonceMarkup(route);
+  return usesHy4NonceMarkup(route) || usesMiniMaxInvokeMarkup(route);
 }
 
 const OPEN_MARKER = "<tool_calls:";
 const NONCE = "[0-9a-zA-Z]{1,32}";
 const OPEN_RE = new RegExp(`^<tool_calls:(${NONCE})>`);
+const MINIMAX_SENTINEL = "]<]minimax[>[";
+const MINIMAX_INVOKE_PREFIX = `${MINIMAX_SENTINEL}<invoke `;
+const MINIMAX_CLOSE = `${MINIMAX_SENTINEL}</invoke>`;
+const MINIMAX_HEAD_RE =
+  /^\]<\]minimax\[>\[<invoke\s+name="[A-Za-z0-9_.-]{1,128}">/;
 // Longest an opening tag can be before it is decidably not one.
-const MAX_OPEN_LEN = OPEN_MARKER.length + 32 + 1;
+const MAX_OPEN_LEN = Math.max(
+  OPEN_MARKER.length + 32 + 1,
+  MINIMAX_INVOKE_PREFIX.length + 140,
+);
 // A captured span holds the model's tool arguments, which can be a sizable
 // patch or file body. Bound it anyway: past this the capture is released
 // verbatim and recovery gives up for the rest of the stream rather than
@@ -132,7 +162,89 @@ function parseSpanBody(body, nonce) {
 // Strip every well-formed leaked span from a complete string and return the
 // calls it carried. Returns undefined when the text carries no recoverable
 // call, so callers can relay the original untouched.
-export function parseLeakedToolCalls(text) {
+function parseKnownMiniMaxTimingTail(rest) {
+  // One live MiniMax capture labelled the closing timing tags incorrectly:
+  // <yield_time_ms>20000</yield_time_tokens>2500 ...
+  // Accept only this exact evidenced shape. Any other mismatch is relayed as
+  // text and recovered as no call.
+  const escaped = MINIMAX_SENTINEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `^${escaped}<yield_time_ms>(\\d+)` +
+    `${escaped}</yield_time_tokens>\\d+` +
+    `${escaped}</max_output_tokens>\\d+` +
+    `${escaped}</max_output_tokens>$`,
+  );
+  return pattern.exec(rest);
+}
+
+function parseMiniMaxSpanBody(body) {
+  const args = {};
+  let rest = body;
+  while (rest) {
+    if (!rest.startsWith(MINIMAX_SENTINEL)) return undefined;
+    const openAt = MINIMAX_SENTINEL.length;
+    if (rest[openAt] !== "<" || rest[openAt + 1] === "/") return undefined;
+    const openEnd = rest.indexOf(">", openAt + 2);
+    if (openEnd === -1) return undefined;
+    const key = rest.slice(openAt + 1, openEnd);
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return undefined;
+    const valueStart = openEnd + 1;
+    const close = `${MINIMAX_SENTINEL}</${key}>`;
+    const closeAt = rest.indexOf(close, valueStart);
+    if (closeAt !== -1) {
+      args[key] = readArgumentValue(rest.slice(valueStart, closeAt));
+      rest = rest.slice(closeAt + close.length);
+      continue;
+    }
+    if (key === "yield_time_ms") {
+      const timing = parseKnownMiniMaxTimingTail(rest);
+      if (timing) {
+        args[key] = readArgumentValue(timing[1]);
+        rest = "";
+        continue;
+      }
+    }
+    return undefined;
+  }
+  return Object.keys(args).length ? args : undefined;
+}
+
+function parseMiniMaxLeakedToolCalls(text) {
+  if (!text.includes(MINIMAX_INVOKE_PREFIX)) return undefined;
+  const calls = [];
+  let cleaned = "";
+  let rest = text;
+  for (;;) {
+    const at = rest.indexOf(MINIMAX_INVOKE_PREFIX);
+    if (at === -1) {
+      cleaned += rest;
+      break;
+    }
+    const nameStart = at + MINIMAX_INVOKE_PREFIX.length;
+    const nameTail = rest.slice(nameStart);
+    const nameMatch = /^name="([A-Za-z0-9_.-]{1,128})">/.exec(nameTail);
+    const closeAt = rest.indexOf(MINIMAX_CLOSE, nameStart);
+    if (!nameMatch || closeAt === -1) {
+      cleaned += rest;
+      break;
+    }
+    const args = parseMiniMaxSpanBody(
+      rest.slice(nameStart + nameMatch[0].length, closeAt),
+    );
+    if (!args) {
+      cleaned += rest.slice(0, closeAt + MINIMAX_CLOSE.length);
+      rest = rest.slice(closeAt + MINIMAX_CLOSE.length);
+      continue;
+    }
+    cleaned += rest.slice(0, at);
+    calls.push({ name: nameMatch[1], arguments: JSON.stringify(args) });
+    rest = rest.slice(closeAt + MINIMAX_CLOSE.length);
+  }
+  if (!calls.length) return undefined;
+  return { cleaned: cleaned.trimEnd(), calls };
+}
+
+function parseHy4LeakedToolCalls(text) {
   if (typeof text !== "string" || !text.includes(OPEN_MARKER)) return undefined;
   const calls = [];
   let cleaned = "";
@@ -178,6 +290,14 @@ export function parseLeakedToolCalls(text) {
   return { cleaned: cleaned.trimEnd(), calls };
 }
 
+export function parseLeakedToolCalls(text) {
+  if (typeof text !== "string") return undefined;
+  if (text.includes(MINIMAX_INVOKE_PREFIX)) {
+    return parseMiniMaxLeakedToolCalls(text);
+  }
+  return parseHy4LeakedToolCalls(text);
+}
+
 // Incremental stripper for one output item's delta channel. `feed` returns the
 // text safe to emit so far and `flush` whatever remains, so a span split across
 // deltas is never relayed as visible text. Recovered calls accumulate in
@@ -198,6 +318,7 @@ class LeakedSpanStream {
   // First bytes only: enough to decide the opening tag, which cannot change.
   #capturedHead = "";
   #head = null;
+  #kind = "hy4";
   // Content not yet scanned for the closing tag, and where it starts in the
   // capture. Carries a closeTag-length overlap so a tag that straddles a delta
   // boundary is still found.
@@ -207,11 +328,27 @@ class LeakedSpanStream {
 
   // Longest suffix of `s` that could still become an opening marker.
   #partialHold(s) {
-    const max = Math.min(s.length, OPEN_MARKER.length - 1);
-    for (let k = max; k >= 1; k--) {
-      if (OPEN_MARKER.startsWith(s.slice(s.length - k))) return k;
+    let hold = 0;
+    for (const marker of [OPEN_MARKER, MINIMAX_INVOKE_PREFIX]) {
+      const max = Math.min(s.length, marker.length - 1);
+      for (let k = max; k >= 1; k--) {
+        if (marker.startsWith(s.slice(s.length - k))) {
+          hold = Math.max(hold, k);
+          break;
+        }
+      }
     }
-    return 0;
+    return hold;
+  }
+
+  #nextMarker(s) {
+    const hy4At = s.indexOf(OPEN_MARKER);
+    const minimaxAt = s.indexOf(MINIMAX_INVOKE_PREFIX);
+    if (hy4At === -1 && minimaxAt === -1) return undefined;
+    if (minimaxAt !== -1 && (hy4At === -1 || minimaxAt < hy4At)) {
+      return { at: minimaxAt, kind: "minimax" };
+    }
+    return { at: hy4At, kind: "hy4" };
   }
 
   feed(chunk) {
@@ -222,16 +359,17 @@ class LeakedSpanStream {
       if (this.#mode === "normal") {
         this.#carry += input;
         input = "";
-        const at = this.#carry.indexOf(OPEN_MARKER);
-        if (at === -1) {
+        const found = this.#nextMarker(this.#carry);
+        if (!found) {
           const hold = this.#partialHold(this.#carry);
           out += this.#carry.slice(0, this.#carry.length - hold);
           this.#carry = this.#carry.slice(this.#carry.length - hold);
           return out;
         }
-        out += this.#carry.slice(0, at);
-        input = this.#carry.slice(at);
+        out += this.#carry.slice(0, found.at);
+        input = this.#carry.slice(found.at);
         this.#carry = "";
+        this.#kind = found.kind;
         this.#mode = "capture";
         continue;
       }
@@ -246,7 +384,9 @@ class LeakedSpanStream {
         input = "";
       }
       // Decided once: the opening tag cannot change as the capture grows.
-      const head = this.#head ?? (this.#head = OPEN_RE.exec(this.#capturedHead));
+      const head = this.#head ?? (this.#head = this.#kind === "hy4"
+        ? OPEN_RE.exec(this.#capturedHead)
+        : MINIMAX_HEAD_RE.exec(this.#capturedHead));
       if (!head) {
         // Still short of a decision, unless it can no longer become a marker.
         if (this.#capturedLen < MAX_OPEN_LEN) {
@@ -256,7 +396,9 @@ class LeakedSpanStream {
         out += this.#release();
         continue;
       }
-      const closeTag = `</tool_calls:${head[1]}>`;
+      const closeTag = this.#kind === "hy4"
+        ? `</tool_calls:${head[1]}>`
+        : MINIMAX_CLOSE;
       const at = this.#unsearched.indexOf(closeTag);
       if (at === -1) {
         // Keep only enough to catch a tag split across this boundary.
@@ -294,6 +436,7 @@ class LeakedSpanStream {
     this.#capturedLen = 0;
     this.#capturedHead = "";
     this.#head = null;
+    this.#kind = "hy4";
     this.#unsearched = "";
     this.#unsearchedBase = 0;
   }
@@ -481,7 +624,7 @@ export class LeakedToolCallRecovery extends Transform {
     if (separator?.length) this.#lineEnding = separator.length === 4 ? "\r\n" : "\n";
     if (parsed.sentinel) return { prefix: this.#injectionBlocks(), text: block };
 
-    const event = parsed.event;
+    let event = parsed.event;
     const type = event?.type;
     if (Number.isInteger(event?.sequence_number)) {
       this.#lastSequence = Math.max(this.#lastSequence, event.sequence_number);
@@ -491,8 +634,14 @@ export class LeakedToolCallRecovery extends Transform {
     }
 
     if (TERMINAL_TYPES.has(type)) {
+      event = this.#cleanTerminalOutput(event);
       const prefix = this.#injectionBlocks();
-      if (!this.#recovered.length) return { prefix, text: block };
+      if (!this.#recovered.length) {
+        return event === parsed.event ? { prefix, text: block } : {
+          prefix,
+          text: rewrittenBlock(parsed, event),
+        };
+      }
       return { prefix, text: rewrittenBlock(parsed, this.#mergeIntoTerminal(event)) };
     }
 
@@ -539,6 +688,24 @@ export class LeakedToolCallRecovery extends Transform {
     return { text: block };
   }
 
+  #cleanTerminalOutput(event) {
+    const output = event?.response?.output;
+    if (!Array.isArray(output)) return event;
+    if (output.length) {
+      this.#maxOutputIndex = Math.max(this.#maxOutputIndex, output.length - 1);
+    }
+    let changed = false;
+    const cleaned = output.map((item, index) => {
+      const next = this.#cleanItem(item, item?.output_index ?? index);
+      if (next !== item) changed = true;
+      return next;
+    });
+    if (!changed) return event;
+    return {
+      ...event,
+      response: { ...event.response, output: cleaned },
+    };
+  }
   #cleanItem(item, outputIndex) {
     if (item?.type === "reasoning") {
       const summary = cleanTextParts(item.summary, "text");

@@ -5778,14 +5778,13 @@ async function handleResponses(request, response, requestUrl) {
         ? earlyToolItemDoneTransform(providerForModel(route), contentType)
         : undefined;
       if (earlyToolDone) transforms.push(earlyToolDone);
-      // Recover tool calls a routed model wrote as text. Hy4 Preview has a
-      // native `<tool_calls:NONCE>` syntax that some serving stacks fail to
-      // parse, so the calls arrive on the reasoning channel and the turn ends
-      // with an empty assistant message and no `function_call` -- Codex shows
-      // the "Worked for ..." group and no answer at all. Runs before the
-      // namespace transform so a recovered flattened call is restored like any
-      // other. Native streams (no route) never carry the markup, and neither
-      // does any routed family but Hy4 -- see `usesLeakedToolCallRecovery`.
+      // Recover tool calls a routed model wrote as text. Hy4 Preview can leak
+      // its native `<tool_calls:NONCE>` syntax on the reasoning channel, while
+      // MiniMax M3 on OpenCode Go Responses can leak its `]<]minimax[>[<invoke>`
+      // syntax as the assistant's final text. Both end as prose instead of a
+      // `function_call`. Runs before the namespace transform so a recovered
+      // flattened call is restored like any other. The recovery remains gated
+      // to those evidenced model families by `usesLeakedToolCallRecovery`.
       const leakedToolCalls = usesLeakedToolCallRecovery(route)
         ? leakedToolCallRecoveryTransform(contentType)
         : undefined;

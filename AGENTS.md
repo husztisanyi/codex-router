@@ -2552,58 +2552,46 @@ label, so `src/message-phase.mjs` assigns one.
 
 ## A model that writes its tool calls as text has them recovered, not relayed
 
-Tencent Hy4 Preview carries a tool-call syntax of its own,
-`<tool_calls:NONCE><tool_call:NONCE>name<arg_key:NONCE>k</arg_key:NONCE><arg_value:NONCE>v</arg_value:NONCE>...`.
-Serving stacks disagree about it: the agent-check tool probe recorded
-`commandcode/hy4-preview` failing on exactly this markup while
-`opencode-go/hy4-preview` passed the same probe minutes later, and the
-opencode-go route then leaked it intermittently mid-session. Nothing reaches the
-`tool_calls` array on a leaked turn, so LiteLLM's chat-completions -> Responses
-bridge relays a reasoning item followed by an assistant message with empty
-content and no `function_call`. Codex ends the turn there and writes
-`task_complete` with `last_agent_message: null`: the client shows its
-"Worked for ..." group and no answer at all, with no error anywhere.
+Two routed families have been observed writing native tool-call syntax as
+ordinary text. Tencent Hy4 Preview writes
+`<tool_calls:NONCE><tool_call:NONCE>name<arg_key:NONCE>k</arg_key:NONCE><arg_value:NONCE>v</arg_value:NONCE>...`
+on the reasoning channel. MiniMax M3 on `opencode-go-responses` writes
+`]<]minimax[>[<invoke name="tool">]<]minimax[>[<arg>value]...` as the
+assistant's final text. Nothing reaches the `tool_calls` array on a leaked
+turn, so without recovery Codex sees an empty answer or raw control markup
+instead of a `function_call`.
 
-`src/leaked-tool-call-recovery.mjs` parses that markup back into real
+`src/leaked-tool-call-recovery.mjs` parses each evidenced syntax back into real
 `function_call` items.
 
 1. **Only the model's own calls.** The transform relays a call the model wrote;
-   it never authors one. A span that is unterminated, carries a mismatched
-   nonce, names something that is not a tool name, or fails to parse for any
-   other reason is relayed verbatim and recovers nothing. A stream without the
-   markup is passed through byte-for-byte, and invalid UTF-8 disables rewriting
-   for the rest of the stream.
-2. **The nonce is read, never assumed.** `6124c78e` appears in every capture to
-   date, on both routes, but it is taken from the opening tag and the closing
-   tag must repeat it. Do not hardcode it.
-3. **One item contributes its calls once.** The same span arrives on the delta
-   channel, in the `.done` snapshot, and in the stored item; recovery is keyed
-   by output index so the call is emitted a single time. The summary and content
-   channels are two renderings of one item's thinking, so they hold separate
-   span streams and the fuller reading wins -- sharing one stream between them
-   made the second channel look like a genuine extension of the first and
-   recovered, and executed, the call twice.
-4. **A leaked argument value is text.** It is read as JSON only when its text is
+   it never authors one. Unterminated spans, mismatched tags, invalid tool
+   names, malformed arguments, and missing MiniMax sentinels are relayed
+   verbatim and recover nothing. A stream without markup is passed through
+   byte-for-byte, and invalid UTF-8 disables rewriting for the rest of it.
+2. **The Hy4 nonce is read, never assumed.** `6124c78e` appears in every Hy4
+   capture to date, but it is taken from the opening tag and the closing tag
+   must repeat it. Do not hardcode it.
+3. **MiniMax arguments use the captured sentinel contract.** Every inner tag
+   must carry `]<]minimax[>[`, and the opening argument must have its matching
+   sentinel-prefixed close. The single live capture that mislabelled its
+   `yield_time_ms` closing tags is accepted only through its exact evidenced
+   tail shape; other mismatches recover nothing.
+4. **One item contributes its calls once.** Delta, `.done` snapshot, stored
+   item, and terminal `response.output` can repeat the same span. Recovery is
+   keyed by output index, and terminal output is cleaned before recovered calls
+   are appended so raw markup cannot survive in a final snapshot.
+5. **A leaked argument value is text.** It is read as JSON only when its text is
    exactly its own JSON form, so a declared `20000` or `true` survives while a
    shell command, a path, or `0755` stays the string the model wrote.
-5. **Hy4 routes only, before the namespace transform**, so a recovered
-   flattened `mcp__server__tool` call is restored like any other, the empty-
-   completion guard sees content, and the phase labeller reads the blank
-   message as commentary instead of a final answer. Native streams gain no
-   stage, and neither does any other routed family: this is Hy4's own syntax,
-   and scanning every routed provider's text for it would turn prose that
-   merely *quotes* the markup -- a diff, a web page, this file -- into executed
-   tool calls. `usesHy4NonceMarkup` is the gate (`usesLeakedToolCallRecovery`
-   is its name at this call site); widening it past `hy4-preview` reopens that
-   injection channel. The reasoning-tag stripper reads the same gate for the
-   markup's reasoning delimiter, `</think:NONCE>` (#654): it strips the
-   suffixed spelling and treats an orphan close -- one whose opening tag never
-   arrived -- as the end of leaked reasoning, dropping the text in front of it.
-   That reading is destructive, so it stays behind the gate and behind the
-   suffix; a bare `</think>` keeps its prefix on every route. Coverage lives in
-   `test/leaked-tool-call-recovery.test.mjs`, `test/reasoning-tag-stripper.test.mjs`
-   and the leaked-channel case in `test/namespace-relay-routing.test.mjs`.
-6. **A span is scanned once, not re-scanned per delta.** The capture is held
+6. **Recovery is family-gated and runs before the namespace transform.** Hy4 is
+   enabled only through `usesHy4NonceMarkup`. MiniMax is enabled only for the
+   `opencode-go-responses` provider and the exact `minimax-m3` or
+   `minimax-m3.1-flash` upstream slugs. Scanning broader than those gates would
+   turn prose that merely quotes the markup into executable calls. The
+   reasoning-tag stripper reads the Hy4 gate for `</think:NONCE>` (#654);
+   MiniMax must not inherit that destructive reasoning-tag policy.
+7. **A span is scanned once, not re-scanned per delta.** The capture is held
    unjoined with a closing-tag overlap because `_transform` is synchronous:
    re-scanning one growing string re-flattens the rope every delta, and a
    1.25 MB unterminated span blocked the event loop for 21.5 s against 0.8 s
