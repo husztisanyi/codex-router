@@ -77,7 +77,7 @@ test("custom Responses endpoint metadata must match its conversational protocol"
   assert.match(result.stderr, /must support its provider's conversational endpoint/);
 });
 
-test("custom Responses forwarder sends /responses, deduplicates function tools and isolates credentials", async () => {
+test("custom Responses forwarder sends /responses, deduplicates provider tool declarations and isolates credentials", async () => {
   let observed;
   const upstream = http.createServer(async (req, res) => {
     const chunks = [];
@@ -106,7 +106,7 @@ test("custom Responses forwarder sends /responses, deduplicates function tools a
     assert.ok(ready, errors);
     const firstTool = { type: "function", name: "check", description: "first", parameters: { type: "object", properties: {} } };
     const body = { model: `responses/${sample.gatewayModel}`, input: [{ role: "user", content: "test" }],
-      tools: [firstTool, { ...firstTool, description: "stale duplicate" }], stream: false };
+      tools: [firstTool, { type: "custom", name: "check", description: "stale legacy duplicate", format: { type: "text" } }], stream: false };
     const response = await fetch(`http://127.0.0.1:${port}/v1/responses`, { method: "POST",
       headers: { authorization: `Bearer ${internal}`, "content-type": "application/json" }, body: JSON.stringify(body) });
     assert.equal(response.status, 200, await response.text());

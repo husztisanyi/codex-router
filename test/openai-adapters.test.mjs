@@ -81,7 +81,7 @@ test("Responses requests normalize legacy aliases without dropping fields", () =
   assert.throws(() => normalizeOpenAIRequest({ model: "m", tools: {} }), /tools must be an array/);
 });
 
-test("Responses normalization sends each function tool name once", () => {
+test("Responses normalization sends each provider tool name once across declaration types", () => {
   const first = {
     type: "function",
     name: "tool_search",
@@ -89,10 +89,10 @@ test("Responses normalization sends each function tool name once", () => {
     parameters: { type: "object", properties: { query: { type: "string" } } },
   };
   const duplicate = {
-    type: "function",
+    type: "custom",
     name: "tool_search",
-    description: "stale duplicate",
-    parameters: { type: "object", properties: { ignored: { type: "string" } } },
+    description: "stale legacy duplicate",
+    format: { type: "text" },
   };
   const hosted = { type: "web_search" };
   const output = normalizeOpenAIRequest({
