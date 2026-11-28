@@ -6,6 +6,11 @@ import { createHash } from "node:crypto";
 // results above this floor qualify, and the newest result frontier stays
 // byte-for-byte intact, including requests to compact the conversation.
 export const TOOL_RESULT_AGING_MIN_BYTES = 32 * 1024;
+// A per-model floor may sit above the default: providers whose cache reads cost a
+// small fraction of uncached input need a larger payload before a rewrite pays for
+// itself (see TOKEN_EFFICIENCY EVIDENCE section 19). The ceiling only bounds the
+// configured value; the default policy is unchanged.
+export const TOOL_RESULT_AGING_MAX_FLOOR_BYTES = 256 * 1024;
 export const TOOL_RESULT_AGING_FRONTIER = 4;
 
 const PREVIEW_CODE_UNITS = 1_024;

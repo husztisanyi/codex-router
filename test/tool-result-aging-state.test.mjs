@@ -53,7 +53,7 @@ test("malformed model policies cannot lower an unrelated floor or enable hints",
     writeFileSync(TOOL_RESULT_AGING_STATE_PATH, JSON.stringify({version: 1, enabled: true, modelMinBytes: bad, readbackHintModels: "custom/test"}));
     assert.deepEqual(toolResultAgingOptions("custom/test"), {minBytes: 32768, readbackHint: false});
   }
-  for (const bad of [null, 0, -1, 8191, 32769, NaN, Infinity, 16384.5, "16384"]) {
+  for (const bad of [null, 0, -1, 8191, 262145, NaN, Infinity, 16384.5, "16384"]) {
     assert.throws(() => setToolResultAgingMinBytes("custom/test", bad));
   }
   assert.throws(() => setToolResultReadbackHint("custom/test", "true"));
