@@ -81,13 +81,20 @@ const NONCE = "[0-9a-zA-Z]{1,32}";
 const OPEN_RE = new RegExp(`^<tool_calls:(${NONCE})>`);
 const MINIMAX_SENTINEL = "]<]minimax[>[";
 const MINIMAX_INVOKE_PREFIX = `${MINIMAX_SENTINEL}<invoke `;
+const MINIMAX_ESCAPED_INVOKE_PREFIX = `${MINIMAX_SENTINEL}\\<invoke `;
+const MINIMAX_INVOKE_PREFIXES = [
+  MINIMAX_INVOKE_PREFIX,
+  MINIMAX_ESCAPED_INVOKE_PREFIX,
+];
 const MINIMAX_CLOSE = `${MINIMAX_SENTINEL}</invoke>`;
+const MINIMAX_ESCAPED_CLOSE = `${MINIMAX_SENTINEL}\\</invoke>`;
+const MINIMAX_CLOSES = [MINIMAX_CLOSE, MINIMAX_ESCAPED_CLOSE];
 const MINIMAX_HEAD_RE =
-  /^\]<\]minimax\[>\[<invoke\s+name="[A-Za-z0-9_.-]{1,128}">/;
+  /^\]<\]minimax\[>\[\\?<invoke\s+name="[A-Za-z0-9_.-]{1,128}">/;
 // Longest an opening tag can be before it is decidably not one.
 const MAX_OPEN_LEN = Math.max(
   OPEN_MARKER.length + 32 + 1,
-  MINIMAX_INVOKE_PREFIX.length + 140,
+  MINIMAX_ESCAPED_INVOKE_PREFIX.length + 140,
 );
 // A captured span holds the model's tool arguments, which can be a sizable
 // patch or file body. Bound it anyway: past this the capture is released
@@ -165,14 +172,15 @@ function parseSpanBody(body, nonce) {
 function parseKnownMiniMaxTimingTail(rest) {
   // One live MiniMax capture labelled the closing timing tags incorrectly:
   // <yield_time_ms>20000</yield_time_tokens>2500 ...
-  // Accept only this exact evidenced shape. Any other mismatch is relayed as
-  // text and recovered as no call.
+  // MiniMax also sometimes escapes each opening angle bracket with a
+  // backslash. Accept only these two evidenced shapes. Any other mismatch is
+  // relayed as text and recovered as no call.
   const escaped = MINIMAX_SENTINEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(
-    `^${escaped}<yield_time_ms>(\\d+)` +
-    `${escaped}</yield_time_tokens>\\d+` +
-    `${escaped}</max_output_tokens>\\d+` +
-    `${escaped}</max_output_tokens>$`,
+    `^${escaped}\\\\?<yield_time_ms>(\\d+)` +
+    `${escaped}\\\\?</yield_time_tokens>\\d+` +
+    `${escaped}\\\\?</max_output_tokens>\\d+` +
+    `${escaped}\\\\?</max_output_tokens>$`,
   );
   return pattern.exec(rest);
 }
@@ -182,14 +190,16 @@ function parseMiniMaxSpanBody(body) {
   let rest = body;
   while (rest) {
     if (!rest.startsWith(MINIMAX_SENTINEL)) return undefined;
-    const openAt = MINIMAX_SENTINEL.length;
+    let openAt = MINIMAX_SENTINEL.length;
+    if (rest[openAt] === "\\") openAt += 1;
     if (rest[openAt] !== "<" || rest[openAt + 1] === "/") return undefined;
     const openEnd = rest.indexOf(">", openAt + 2);
     if (openEnd === -1) return undefined;
     const key = rest.slice(openAt + 1, openEnd);
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return undefined;
     const valueStart = openEnd + 1;
-    const close = `${MINIMAX_SENTINEL}</${key}>`;
+    const escape = rest[MINIMAX_SENTINEL.length] === "\\" ? "\\" : "";
+    const close = `${MINIMAX_SENTINEL}${escape}</${key}>`;
     const closeAt = rest.indexOf(close, valueStart);
     if (closeAt !== -1) {
       args[key] = readArgumentValue(rest.slice(valueStart, closeAt));
@@ -209,36 +219,56 @@ function parseMiniMaxSpanBody(body) {
   return Object.keys(args).length ? args : undefined;
 }
 
+function findMiniMaxInvoke(text, from = 0) {
+  let found;
+  for (const marker of MINIMAX_INVOKE_PREFIXES) {
+    const at = text.indexOf(marker, from);
+    if (at !== -1 && (!found || at < found.at)) found = { at, marker };
+  }
+  return found;
+}
+
+function findMiniMaxClose(text, from = 0) {
+  let found;
+  for (const marker of MINIMAX_CLOSES) {
+    const at = text.indexOf(marker, from);
+    if (at !== -1 && (!found || at < found.at)) found = { at, marker };
+  }
+  return found;
+}
+
 function parseMiniMaxLeakedToolCalls(text) {
-  if (!text.includes(MINIMAX_INVOKE_PREFIX)) return undefined;
+  if (!MINIMAX_INVOKE_PREFIXES.some((marker) => text.includes(marker))) {
+    return undefined;
+  }
   const calls = [];
   let cleaned = "";
   let rest = text;
   for (;;) {
-    const at = rest.indexOf(MINIMAX_INVOKE_PREFIX);
-    if (at === -1) {
+    const opening = findMiniMaxInvoke(rest);
+    if (!opening) {
       cleaned += rest;
       break;
     }
-    const nameStart = at + MINIMAX_INVOKE_PREFIX.length;
+    const nameStart = opening.at + opening.marker.length;
     const nameTail = rest.slice(nameStart);
     const nameMatch = /^name="([A-Za-z0-9_.-]{1,128})">/.exec(nameTail);
-    const closeAt = rest.indexOf(MINIMAX_CLOSE, nameStart);
-    if (!nameMatch || closeAt === -1) {
+    const closing = findMiniMaxClose(rest, nameStart);
+    if (!nameMatch || !closing) {
       cleaned += rest;
       break;
     }
     const args = parseMiniMaxSpanBody(
-      rest.slice(nameStart + nameMatch[0].length, closeAt),
+      rest.slice(nameStart + nameMatch[0].length, closing.at),
     );
     if (!args) {
-      cleaned += rest.slice(0, closeAt + MINIMAX_CLOSE.length);
-      rest = rest.slice(closeAt + MINIMAX_CLOSE.length);
+      cleaned += rest.slice(0, closing.at + closing.marker.length);
+      rest = rest.slice(closing.at + closing.marker.length);
       continue;
     }
-    cleaned += rest.slice(0, at);
+    cleaned += rest.slice(0, opening.at);
     calls.push({ name: nameMatch[1], arguments: JSON.stringify(args) });
-    rest = rest.slice(closeAt + MINIMAX_CLOSE.length);
+    rest = rest.slice(closing.at + closing.marker.length);
   }
   if (!calls.length) return undefined;
   return { cleaned: cleaned.trimEnd(), calls };
@@ -292,7 +322,7 @@ function parseHy4LeakedToolCalls(text) {
 
 export function parseLeakedToolCalls(text) {
   if (typeof text !== "string") return undefined;
-  if (text.includes(MINIMAX_INVOKE_PREFIX)) {
+  if (MINIMAX_INVOKE_PREFIXES.some((marker) => text.includes(marker))) {
     return parseMiniMaxLeakedToolCalls(text);
   }
   return parseHy4LeakedToolCalls(text);
@@ -329,7 +359,7 @@ class LeakedSpanStream {
   // Longest suffix of `s` that could still become an opening marker.
   #partialHold(s) {
     let hold = 0;
-    for (const marker of [OPEN_MARKER, MINIMAX_INVOKE_PREFIX]) {
+    for (const marker of [OPEN_MARKER, ...MINIMAX_INVOKE_PREFIXES]) {
       const max = Math.min(s.length, marker.length - 1);
       for (let k = max; k >= 1; k--) {
         if (marker.startsWith(s.slice(s.length - k))) {
@@ -342,13 +372,14 @@ class LeakedSpanStream {
   }
 
   #nextMarker(s) {
+    let found;
     const hy4At = s.indexOf(OPEN_MARKER);
-    const minimaxAt = s.indexOf(MINIMAX_INVOKE_PREFIX);
-    if (hy4At === -1 && minimaxAt === -1) return undefined;
-    if (minimaxAt !== -1 && (hy4At === -1 || minimaxAt < hy4At)) {
-      return { at: minimaxAt, kind: "minimax" };
+    if (hy4At !== -1) found = { at: hy4At, kind: "hy4" };
+    const minimax = findMiniMaxInvoke(s);
+    if (minimax && (!found || minimax.at < found.at)) {
+      found = { at: minimax.at, kind: "minimax" };
     }
-    return { at: hy4At, kind: "hy4" };
+    return found;
   }
 
   feed(chunk) {
@@ -398,11 +429,16 @@ class LeakedSpanStream {
       }
       const closeTag = this.#kind === "hy4"
         ? `</tool_calls:${head[1]}>`
-        : MINIMAX_CLOSE;
-      const at = this.#unsearched.indexOf(closeTag);
-      if (at === -1) {
+        : undefined;
+      const closing = closeTag
+        ? { at: this.#unsearched.indexOf(closeTag), marker: closeTag }
+        : findMiniMaxClose(this.#unsearched);
+      if (!closing || closing.at === -1) {
         // Keep only enough to catch a tag split across this boundary.
-        const keep = Math.min(this.#unsearched.length, closeTag.length - 1);
+        const maxCloseLen = closeTag
+          ? closeTag.length
+          : Math.max(...MINIMAX_CLOSES.map((tag) => tag.length));
+        const keep = Math.min(this.#unsearched.length, maxCloseLen - 1);
         this.#unsearchedBase += this.#unsearched.length - keep;
         this.#unsearched = this.#unsearched.slice(this.#unsearched.length - keep);
         if (this.#capturedLen > MAX_CAPTURE_BYTES) {
@@ -412,10 +448,10 @@ class LeakedSpanStream {
         }
         return out;
       }
-      const closeAt = this.#unsearchedBase + at;
+      const closeAt = this.#unsearchedBase + closing.at;
       const all = this.#parts.join("");
-      const span = all.slice(0, closeAt + closeTag.length);
-      const remainder = all.slice(closeAt + closeTag.length);
+      const span = all.slice(0, closeAt + closing.marker.length);
+      const remainder = all.slice(closeAt + closing.marker.length);
       const parsed = parseLeakedToolCalls(span);
       this.#resetCapture();
       this.#mode = "normal";

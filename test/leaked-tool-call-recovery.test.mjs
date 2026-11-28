@@ -46,6 +46,10 @@ const MINIMAX_LIVE =
   '<]minimax[>[</max_output_tokens>2500]' +
   '<]minimax[>[</max_output_tokens>]' +
   '<]minimax[>[</invoke>';
+const MINIMAX_ESCAPED_LIVE = MINIMAX_LIVE.replaceAll(
+  "]<]minimax[>[<",
+  "]<]minimax[>[\\<",
+);
 
 function block(event, sep = "\n\n") {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}${sep}`;
@@ -128,34 +132,55 @@ test("parses the MiniMax invoke leak into one executable command", () => {
   });
 });
 
+test("parses MiniMax's backslash-escaped invoke leak into one command", () => {
+  const parsed = parseLeakedToolCalls(MINIMAX_ESCAPED_LIVE);
+  assert.ok(parsed);
+  assert.equal(parsed.cleaned, "");
+  assert.equal(parsed.calls.length, 1);
+  assert.equal(parsed.calls[0].name, "exec_command");
+  assert.deepEqual(JSON.parse(parsed.calls[0].arguments), {
+    cmd:
+      'ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
+      '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
+      'openclaw plugins --help 2>&1 | head -40\'',
+    yield_time_ms: 20000,
+  });
+});
+
 test("a fragmented MiniMax control span becomes a real function call", async () => {
-  const stream =
-    block({ type: "response.output_text.delta", output_index: 0, delta: MINIMAX_LIVE }) +
-    block({ type: "response.output_text.done", output_index: 0, text: MINIMAX_LIVE }) +
-    block({
-      type: "response.output_item.done",
-      output_index: 0,
-      item: {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: MINIMAX_LIVE }],
-      },
-    }) +
-    block({ type: "response.completed", response: { id: "r", output: [] } });
-  for (const chunkSize of [0, 1, 7, 64, 4096]) {
-    const { body, transform } = await run(stream, { chunkSize });
-    assert.equal(transform.recoveredCalls(), 1, `chunkSize=${chunkSize}`);
-    assert.equal(functionCalls(body).length, 1, `chunkSize=${chunkSize}`);
-    assert.equal(functionCalls(body)[0].name, "exec_command");
-    assert.deepEqual(JSON.parse(functionCalls(body)[0].arguments), {
-      cmd:
-        'ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
-        '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
-        'openclaw plugins --help 2>&1 | head -40\'',
-      yield_time_ms: 20000,
-    });
-    assert.ok(!body.includes("<]minimax[>["), `chunkSize=${chunkSize}`);
-    assert.ok(!body.includes("<invoke"), `chunkSize=${chunkSize}`);
+  for (const [shape, leaked] of [
+    ["plain", MINIMAX_LIVE],
+    ["escaped", MINIMAX_ESCAPED_LIVE],
+  ]) {
+    const stream =
+      block({ type: "response.output_text.delta", output_index: 0, delta: leaked }) +
+      block({ type: "response.output_text.done", output_index: 0, text: leaked }) +
+      block({
+        type: "response.output_item.done",
+        output_index: 0,
+        item: {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: leaked }],
+        },
+      }) +
+      block({ type: "response.completed", response: { id: "r", output: [] } });
+    for (const chunkSize of [0, 1, 7, 64, 4096]) {
+      const { body, transform } = await run(stream, { chunkSize });
+      const label = `${shape} chunkSize=${chunkSize}`;
+      assert.equal(transform.recoveredCalls(), 1, label);
+      assert.equal(functionCalls(body).length, 1, label);
+      assert.equal(functionCalls(body)[0].name, "exec_command");
+      assert.deepEqual(JSON.parse(functionCalls(body)[0].arguments), {
+        cmd:
+          'ssh -o BatchMode=yes -o ConnectTimeout=15 loop-vps8 ' +
+          '\'openclaw --help 2>&1 | head -40; echo "=== plugins help ==="; ' +
+          'openclaw plugins --help 2>&1 | head -40\'',
+        yield_time_ms: 20000,
+      });
+      assert.ok(!body.includes("<]minimax[>["), label);
+      assert.ok(!body.includes("<invoke"), label);
+    }
   }
 });
 
