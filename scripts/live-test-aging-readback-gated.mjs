@@ -68,8 +68,8 @@ if (!model) {
   console.error("--model requires a routed model slug.");
   process.exit(2);
 }
-if (!Number.isInteger(minBytes) || minBytes < 8192 || minBytes > 32768) {
-  console.error("--min-bytes must be an integer between 8192 and 32768.");
+if (!Number.isInteger(minBytes) || minBytes < 8192 || minBytes > 262144) {
+  console.error("--min-bytes must be an integer between 8192 and 262144.");
   process.exit(2);
 }
 if (!Number.isFinite(payloadKb) || payloadKb < 32 || payloadKb > 400) {
@@ -378,6 +378,22 @@ try {
   const primed = await treatmentRun(baseInput, "B1");
 
   gates.firstTurnKeptPayload = primed.body.includes(MID_FACT) && primed.body.includes(PENDING);
+  // Floor-gate probe: with a floor above the payload nothing may be rewritten at
+  // all. The normal run expects the opposite, so this is a separate, explicit
+  // assertion instead of a tolerated failure. Both router children are already
+  // stopped at this point (each run() kills its own), so exiting here leaks none.
+  if (args.includes("--expect-no-aging")) {
+    const payloadKept = primed.body.includes(MID_FACT);
+    const pendingFooter = primed.body.includes(PENDING);
+    const ok = payloadKept && !pendingFooter;
+    console.log(JSON.stringify({
+      evidence: "floor gate: the run must not age anything",
+      model, payloadKb, minBytes,
+      firstTurnBodyBytes: primed.body.length,
+      payloadKept, pendingFooter, pass: ok,
+    }, null, 2));
+    process.exit(ok ? 0 : 1);
+  }
   if (!gates.firstTurnKeptPayload) throw new Error("B1 did not keep the payload with a pending read command.");
 
   const hint = (() => {

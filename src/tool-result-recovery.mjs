@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { writePrivateFileAsync } from "./file-security.mjs";
 import { acquireFileLock, runWithLockRelease } from "./file-lock.mjs";
-import { ageToolResults } from "./tool-result-aging.mjs";
+import { ageToolResults, TOOL_RESULT_AGING_MIN_BYTES } from "./tool-result-aging.mjs";
 import {
   TOOL_RESULT_RETENTION_DIR, RETENTION_MAX_FILES, RETENTION_MAX_TOTAL_BYTES,
   expireRetainedToolResults, retainedToolResultsUsage,
@@ -390,8 +390,13 @@ export async function ageToolResultsWithRecovery(input, { tools, scope = "", ret
   // is too small. Defaults and callers without this opt-in are unchanged.
   if (Number.isFinite(minSavingsBytes) && minSavingsBytes > 0 &&
       planned.stats.toolResultBytesSaved < minSavingsBytes) {
+    // Fall back to the validated default policy, but never below a floor the
+    // operator raised on purpose: a provider whose cache reads are cheap needs a
+    // larger payload before a rewrite pays, and reverting to 32 KiB would
+    // silently rewrite exactly those results.
+    const floor = Number.isFinite(options.minBytes) ? options.minBytes : TOOL_RESULT_AGING_MIN_BYTES;
     return ageToolResultsWithRecovery(input, { tools, scope, retain,
-      ...options, minBytes: undefined, readbackHint: false });
+      ...options, minBytes: Math.max(floor, TOOL_RESULT_AGING_MIN_BYTES), readbackHint: false });
   }
   const committed = new Map();
   const started = Date.now();

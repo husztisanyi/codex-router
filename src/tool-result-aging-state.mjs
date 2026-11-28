@@ -13,7 +13,7 @@ import {
   retentionTtlMsFromDays,
 } from "./tool-result-retention.mjs";
 import { toolResultAgingTotals } from "./usage-events.mjs";
-import { TOOL_RESULT_AGING_MIN_BYTES } from "./tool-result-aging.mjs";
+import { TOOL_RESULT_AGING_MAX_FLOOR_BYTES, TOOL_RESULT_AGING_MIN_BYTES } from "./tool-result-aging.mjs";
 
 export const TOOL_RESULT_AGING_STATE_PATH =
   process.env.MODEL_ROUTER_TOOL_RESULT_AGING_STATE ||
@@ -93,7 +93,7 @@ function validModel(model) {
 }
 
 function validMinBytes(value) {
-  return Number.isSafeInteger(value) && value >= 8 * 1024 && value <= TOOL_RESULT_AGING_MIN_BYTES;
+  return Number.isSafeInteger(value) && value >= 8 * 1024 && value <= TOOL_RESULT_AGING_MAX_FLOOR_BYTES;
 }
 
 function modelThresholds(value) {
@@ -134,7 +134,7 @@ export function setToolResultReadbackHint(model, enabled) {
 export function setToolResultAgingMinBytes(model, bytes) {
   if (!validModel(model)) throw new Error("Aging threshold requires a valid model slug.");
   if (bytes !== undefined && !validMinBytes(bytes)) {
-    throw new Error("Aging threshold must be an integer between 8192 and 32768 bytes.");
+    throw new Error(`Aging threshold must be an integer between 8192 and ${TOOL_RESULT_AGING_MAX_FLOOR_BYTES} bytes.`);
   }
   const current = readToolResultAgingSettings();
   const entries = new Map(Object.entries(current.modelMinBytes || {}));
