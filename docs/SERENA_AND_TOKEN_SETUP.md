@@ -129,6 +129,12 @@ printf '%s\n' \
 Expected: `serverInfo.name = "Serena"`, version 2.1.0, and exactly three tools:
 `activate_project`, `initial_instructions`, `serena_repl`.
 
+On Windows, use the verifier instead of the `printf` pipeline:
+
+```powershell
+node scripts/verify-token-setup.mjs --repo <repository> --handshake
+```
+
 ### 3.4 Per-repository setup
 
 Add `jsconfig.json` to the repository root:
