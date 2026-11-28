@@ -7828,8 +7828,18 @@ test("DeepSeek Go continues Desktop history with companion and orphan agent outp
     });
     await waitFor(`${routerBase(routerPort)}/models`, router);
     const firstInput = userMessage("Say OK");
-    const first = await send([firstInput]);
+    const additionalTools = {
+      type: "additional_tools",
+      role: "developer",
+      tools: [{ type: "tool_search", execution: "client", parameters: { type: "object" } }],
+    };
+    const first = await send([additionalTools, firstInput]);
     assert.equal(first.status, 200, await first.clone().text());
+    assert.equal(
+      upstreamRequests[0].input.some((item) => item?.type === "additional_tools"),
+      false,
+      "OpenCode Go must not lower persisted additional_tools into duplicate provider declarations",
+    );
     const assistant = (await first.json()).output[0];
     const followup = userMessage("What model are you?");
     const second = await send([

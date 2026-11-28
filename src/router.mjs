@@ -1344,13 +1344,20 @@ const CONSOLE_GO_COLLABORATION_UPSTREAMS = new Set([
 ]);
 
 function consoleGoCompatibleInput(input, route) {
-  if (
-    providerForModel(route)?.id !== "opencode-go-responses" ||
-    !CONSOLE_GO_COLLABORATION_UPSTREAMS.has(route?.upstreamModel)
-  ) {
-    return input;
+  if (providerForModel(route)?.id !== "opencode-go-responses") return input;
+  // `additional_tools` is a Responses-side developer update. OpenCode Go's
+  // Responses -> Chat adapter lowers those updates into the same function
+  // declarations as `payload.tools`, so a persisted update containing
+  // `tool_search` becomes a second declaration and the gateway rejects the
+  // whole turn. The current top-level tool list is authoritative for this
+  // adapter. Consume the update locally, then remove it from provider input.
+  const providerInput = Array.isArray(input)
+    ? input.filter((item) => item?.type !== "additional_tools")
+    : input;
+  if (!CONSOLE_GO_COLLABORATION_UPSTREAMS.has(route?.upstreamModel)) {
+    return providerInput;
   }
-  return agentMessagesAsUserMessages(input);
+  return agentMessagesAsUserMessages(providerInput);
 }
 
 // `agent_message` is a Codex-internal collaboration item, not part of the
