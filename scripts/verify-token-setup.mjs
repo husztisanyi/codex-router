@@ -83,7 +83,7 @@ const serenaCommand = serenaSection
   ? expandHome(tomlString(serenaSection, "command"))
   : (existsSync(defaultSerena) ? defaultSerena : "serena");
 if (!serenaSection) {
-  warn("[mcp_servers.serena] is not in config.toml; the Codex desktop app may register it separately. Check `codex mcp list --json` and the thread tool catalog.");
+  warn("[mcp_servers.serena] is not in config.toml; this may be a desktop registry or stale in-memory state. Check `codex mcp list --json` and the thread tool catalog, then restart Codex to verify persistence.");
   if (existsSync(defaultSerena)) pass(`serena executable exists at the default path (${defaultSerena})`);
   else warn("serena executable not found at the default path; only the desktop registry may provide it");
 } else {
