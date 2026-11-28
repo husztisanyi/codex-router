@@ -1,5 +1,11 @@
 # Codex Router átadás az Andor PC-re
 
+Aktuális, letölthető laptop-snapshot: **2026-11-28**. Az alábbi tag és branch
+együtt tartalmazza az OpenAI API-s Terra/Sol útvonalat, a DeepSeek
+duplikált-eszköz javításait, a Windows PowerShell 5.1-es helyreállításokat, a
+modellválasztó rendezését és a MiniMax `invoke` szövegként szivárgó hívásainak
+helyreállítását.
+
 ## Cél
 
 Az Andor PC Windows Desktop Codexében ugyanaz a modell-routing legyen használható, mint a laptopon:
@@ -19,7 +25,9 @@ Az Andor PC Windows Desktop Codexében ugyanaz a modell-routing legyen használh
 - Branch: `codex/openai-api-hybrid`
 - Fork: https://github.com/husztisanyi/codex-router/tree/codex/openai-api-hybrid
 - Kiinduló commit: `da10e557`
-- Implementációs head az átadó commit előtt: `58e77d6e`
+- Utolsó implementációs commit: `d5a33c9d` (`fix: constrain escaped MiniMax invoke matching`)
+- Letölthető, változatlan snapshot tag: `andor-ready-20261128`
+- GitHub forrásarchívum: https://github.com/husztisanyi/codex-router/archive/refs/tags/andor-ready-20261128.zip
 - A részletes technikai indoklás a repóban: `docs/openai-api-stateless-reasoning.md`, `docs/windows-go-pilot-patch.md` és `docs/windows-powershell-51-router-recovery.md`.
 - A laptopos kiindulási állapot bizonyítottan futott: 4202 health `ok:true`, `degraded:[]`; a Terra-medium aktív alapérték; a katalógus 500 000/425 000-es Terra/Sol méretezést, Responses Lite-ot és standalone searchöt használt.
 - A 4211 listenere tokennel védett lehet. A token nélküli `401` önmagában nem jelenti azt, hogy a router hibás; az üzemállapot elsődleges ellenőrzése a 4202-es launcher által kezelt health végpont.
@@ -30,15 +38,27 @@ Dolgozz autonóm módon az Andor PC-n, Windows PowerShell alatt. Először bizon
 
 ### 1. Repo és függőségek
 
-Használd a `codex/openai-api-hybrid` fork-branchet. Ha még nincs cél checkout:
+Használd a változatlan `andor-ready-20261128` taget. Ha még nincs cél checkout:
 
 ```powershell
-git clone --branch codex/openai-api-hybrid --single-branch https://github.com/husztisanyi/codex-router.git "$env:USERPROFILE\Documents\Codex\codex-router"
+git clone --branch andor-ready-20261128 --single-branch https://github.com/husztisanyi/codex-router.git "$env:USERPROFILE\Documents\Codex\codex-router"
 Set-Location "$env:USERPROFILE\Documents\Codex\codex-router"
 npm ci
 ```
 
-Ha már van működő router checkout, először ellenőrizd a dirty state-et, majd fast-forwardold a branchet. Ne írd felül a felhasználó helyi konfigurációját vagy a nem ehhez a feladathoz tartozó módosításokat.
+Ha már van működő router checkout, először ellenőrizd a dirty state-et, majd
+checkoutold ugyanezt a taget. Ne írd felül a felhasználó helyi konfigurációját
+vagy a nem ehhez a feladathoz tartozó módosításokat.
+
+```powershell
+git fetch --tags origin
+git checkout --detach andor-ready-20261128
+git rev-parse HEAD
+```
+
+A `git rev-parse HEAD` eredménye egyezzen a taghez tartozó commit hashsel. A
+fő fejlesztési branch ezután tovább mozoghat; az Andor telepítés ebből a
+tagből reprodukálható.
 
 ### 2. OpenCode Go
 
