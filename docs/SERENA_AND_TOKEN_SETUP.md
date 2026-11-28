@@ -539,11 +539,34 @@ Copy this block for each machine and fill in the result.
 
 ### Sign-off
 
+Decision 2026-11-28: do **not** install on the other machines yet. The laptop
+must run stably for at least a few days first; this table records the deferral,
+not an installation. Fill a row only after the machine has passed the checklist.
+
 | Machine | OS | Profile | Date | Serena | token-optimizer | Router/aging | Verified by |
 |---|---|---|---|---|---|---|---|
-| Andor PC | Windows | | | | | | |
-| Mac Studio | macOS | | | | | | |
-| Boldi MacBook | macOS | | | | | | |
+| Andor PC | Windows | A | deferred 2026-11-28 | not installed | not installed | n/a | decision: stability window |
+| Mac Studio | macOS | A (pilot) | deferred 2026-11-28 | not installed | not installed | n/a | decision: stability window |
+| Boldi MacBook | macOS | A (pilot) | deferred 2026-11-28 | not installed | not installed | n/a | decision: stability window |
+
+### Stability monitoring (laptop, 2026-11-28)
+
+The read-only monitor reports whether the aging pass fired on real traffic and
+how far the largest result was from the floor:
+
+```bash
+node scripts/aging-usage-report.mjs --since 2026-11-28T15:17:50Z
+```
+
+Baseline at 2026-11-28T16:21Z: **474 requests evaluated**, largest result
+**71,841 B**, floor **196,608 B**, **0 aging events** in the window; all-time
+12 results / 165,573 B saved, last real event 2026-11-27T22:45:52Z. Verdict:
+`NO_AGING_EVENT_YET` - the pass is wired in, but production traffic has not yet
+produced a result above the 192 KiB floor.
+
+Re-run after long sessions. A result above the floor with `AGING_OBSERVED`
+should show the saved bytes, the estimated tokens, and the aged-vs-unaged cache
+rate. Do not change production configuration from the monitor.
 
 ---
 
@@ -589,6 +612,7 @@ Keep the timestamped backups until the first successful session on each machine.
 | Serena measurements | `serena-measurement.json`, `serena-references.json`, `serena-measurement-python.json` |
 | Aging live logs | `live-final-v3.log`, `live-r7-floor192-200kb.log`, `live-r7-floor192-48kb.log` |
 | Desktop acceptance | `desktop-multistep-r8.log` |
+| Aging monitor | `scripts/aging-usage-report.mjs` |
 | Production router backup | `~/.codex/codex-router-pilot/backup-aging-floor-20261128-1623/` |
 | Production router commit | `dac3251d` (local, `codex/openai-api-hybrid`) |
 | Portable branch | `codex/token-opt-harness` (aging patch `101cb333`) |
