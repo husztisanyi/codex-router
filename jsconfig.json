@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2022",
+    "noEmit": true,
+    "resolveJsonModule": true
+  },
+  "include": ["src/**/*.mjs", "scripts/**/*.mjs", "test/**/*.mjs"],
+  "exclude": ["node_modules", "apps", "docs-site", "v2_agent"]
+}
