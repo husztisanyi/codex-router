@@ -71,15 +71,26 @@ if (!config) {
 }
 
 // --- Serena --------------------------------------------------------------
+// The Codex desktop app can keep an MCP server in its own registry instead of
+// (or in addition to) config.toml. A missing config block is therefore a
+// warning, not a failure: check `codex mcp list --json` and the thread tool
+// catalog (`mcp__serena`) before concluding that Serena is not installed.
 const serenaSection = config ? tomlSection(config, "mcp_servers.serena") : null;
+const defaultSerena = process.platform === "win32"
+  ? path.join(home, ".local", "bin", "serena.exe")
+  : path.join(home, ".local", "bin", "serena");
+const serenaCommand = serenaSection
+  ? expandHome(tomlString(serenaSection, "command"))
+  : (existsSync(defaultSerena) ? defaultSerena : "serena");
 if (!serenaSection) {
-  fail("[mcp_servers.serena] is missing from config.toml");
+  warn("[mcp_servers.serena] is not in config.toml; the Codex desktop app may register it separately. Check `codex mcp list --json` and the thread tool catalog.");
+  if (existsSync(defaultSerena)) pass(`serena executable exists at the default path (${defaultSerena})`);
+  else warn("serena executable not found at the default path; only the desktop registry may provide it");
 } else {
   pass("[mcp_servers.serena] is present");
-  const command = expandHome(tomlString(serenaSection, "command"));
-  if (!command) fail("serena command is missing");
-  else if (!existsSync(command)) fail(`serena executable not found: ${command}`);
-  else pass(`serena executable exists (${command})`);
+  if (!serenaCommand) fail("serena command is missing");
+  else if (!existsSync(serenaCommand)) fail(`serena executable not found: ${serenaCommand}`);
+  else pass(`serena executable exists (${serenaCommand})`);
   if (!/start-mcp-server/u.test(serenaSection)) fail("serena args do not contain start-mcp-server");
   else if (!/--project-from-cwd/u.test(serenaSection)) warn("serena does not use --project-from-cwd; activate_project will be required");
   else pass("serena uses --project-from-cwd");
@@ -219,11 +230,10 @@ function probeMcp({ command, args, env, expectedTools, label }) {
   });
 }
 
-if (handshake && config) {
-  if (serenaSection) {
-    const command = expandHome(tomlString(serenaSection, "command"));
+if (handshake) {
+  if (serenaSection || existsSync(serenaCommand)) {
     const result = await probeMcp({
-      command,
+      command: serenaCommand,
       args: ["start-mcp-server", "--context", "codex", "--project-from-cwd", "--enable-web-dashboard", "false", "--open-web-dashboard", "false"],
       env: {},
       expectedTools: 3,

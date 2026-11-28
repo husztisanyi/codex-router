@@ -109,6 +109,13 @@ Notes:
 - The dashboard flags prevent a browser window from opening.
 - Restart Codex after the change. Start-up gets 10-15 s slower because the
   server is launched eagerly; that is expected.
+- **Desktop app registry:** the Codex desktop app may keep an MCP server in its
+  own registry instead of (or in addition to) `config.toml`. Check both
+  `codex mcp list --json` and the thread tool catalog (`mcp__serena`). A
+  `config.toml` backup alone is not proof that Serena is registered; an audit
+  that reads only `config.toml` is incomplete. If Serena is missing from
+  `config.toml` but present in the tool catalog, do not add a duplicate block;
+  find the desktop registry first.
 
 Validate the TOML before restarting:
 
@@ -386,6 +393,10 @@ it contains machine-specific provider, project-trust, plugin and memory
 settings. Never copy credentials, API keys, caller keys or provider tokens into
 this document or into another machine's config.
 
+MCP servers can also live in the desktop app's own registry. `config.toml` is
+not a complete inventory: check `codex mcp list --json` and the thread tool
+catalog as well.
+
 Router-profile machines additionally need the machine-specific entries that
 this machine uses:
 
@@ -421,11 +432,10 @@ router's floor support, and optionally both MCP handshakes.
 node scripts/verify-token-setup.mjs --repo <repository> --handshake
 ```
 
-Expected on a complete Profile A+B machine:
-
-```text
-Summary: 15 passed, 0 warnings, 0 failed
-```
+Expected on a complete Profile A+B machine: **0 failed**. A config-only setup
+shows 15 passed. If Serena lives in the desktop registry instead of
+`config.toml`, expect one warning about the missing block, but the Serena
+handshake must still pass (on this laptop: 13 passed, 1 warning, 0 failed).
 
 Exit code is 1 if a required check fails. Use `--config`, `--router-src` or
 `--repo` to point at non-default paths. The script is read-only.
@@ -515,7 +525,7 @@ Copy this block for each machine and fill in the result.
 - [ ] `uv --version` works
 - [ ] `uv tool install serena-agent` -> `serena --version` = 2.1.0+
 - [ ] `serena init -b LSP`
-- [ ] `[mcp_servers.serena]` added to `~/.codex/config.toml`; TOML validates
+- [ ] Serena registered in `config.toml` OR the desktop app registry; `codex mcp list --json` and the thread tool catalog confirm it
 - [ ] Serena handshake returns 3 tools
 - [ ] `token-optimizer` 7.9.0 installed under `~/.codex/tools/token-optimizer`
 - [ ] `[mcp_servers.token-optimizer]` + env block added; TOML validates
@@ -593,6 +603,11 @@ Keep the timestamped backups until the first successful session on each machine.
 - token-optimizer's aggregate saving varies by window and workload; it is not a
   guaranteed per-task win.
 - Context Mode remains blocked by the Node version (needs >= 24.15).
+- On this laptop (2026-11-28) the `[mcp_servers.serena]` block was removed from
+  `config.toml` at 18:12 (the 17:55 backup still had it), while the desktop
+  thread still exposed `mcp__serena`. The verifier now warns instead of failing
+  and checks the default executable. Multi-machine audits must check both
+  registries.
 - The full router test suite still has three environment-dependent failures
   (antigravity onboarding, two stream tests) unrelated to this change; the
   targeted aging/recovery suites are 41/41 and the broader affected suites were
