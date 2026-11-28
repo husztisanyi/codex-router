@@ -1,0 +1,1 @@
+- **OpenAI API routing accepts portable custom-tool history.** The router normalizes `fc_` item IDs on `custom_tool_call` history to the public API's `ctc_` prefix, preserving call/output pairing and leaving other providers unchanged.

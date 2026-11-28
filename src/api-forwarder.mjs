@@ -1074,6 +1074,28 @@ function repairOpenAIAPIToolSearchCallIds(input) {
   return { input: repaired > 0 ? next : input, repaired };
 }
 
+// Portable Codex history can also contain an `fc_` ID on an apply_patch
+// custom tool call. The public API requires `ctc_` for this item type. Only
+// the item ID changes; call_id still pairs the call with its original output.
+function repairOpenAIAPICustomToolCallIds(input) {
+  if (!Array.isArray(input)) return { input, repaired: 0 };
+  let repaired = 0;
+  const usedIds = new Set(input.map((item) => item?.id).filter((id) => typeof id === "string"));
+  const next = input.map((item) => {
+    if (item?.type !== "custom_tool_call" || typeof item.id !== "string" ||
+        !item.id.startsWith("fc_")) return item;
+    repaired += 1;
+    const replacement = `ctc_${item.id.slice(3)}`;
+    if (usedIds.has(replacement)) {
+      const { id: _id, ...withoutId } = item;
+      return withoutId;
+    }
+    usedIds.add(replacement);
+    return { ...item, id: replacement };
+  });
+  return { input: repaired > 0 ? next : input, repaired };
+}
+
 function includeOpenAIAPIEncryptedReasoning(include) {
   if (include === undefined) return [OPENAI_API_STATELESS_REASONING_INCLUDE];
   if (!Array.isArray(include) || include.includes(OPENAI_API_STATELESS_REASONING_INCLUDE)) {
@@ -1256,6 +1278,14 @@ function normalizeBody(buffer, contentType, route) {
           console.error(
             `[api-forwarder] model=${model.gatewayModel} repaired=${toolSearchCalls.repaired} ` +
               "tool-search call ID prefix(es) for OpenAI API",
+          );
+        }
+        const customCalls = repairOpenAIAPICustomToolCallIds(payload.input);
+        payload.input = customCalls.input;
+        if (customCalls.repaired > 0) {
+          console.error(
+            `[api-forwarder] model=${model.gatewayModel} repaired=${customCalls.repaired} ` +
+              "custom-tool call ID prefix(es) for OpenAI API",
           );
         }
         if (payload.store === false) {

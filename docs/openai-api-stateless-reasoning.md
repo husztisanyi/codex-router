@@ -106,6 +106,22 @@ The repair is independent of `store`, because the invalid item prefix is a
 portable-history contract rather than a persistence issue. Other generic
 Responses providers keep the caller's original ID.
 
+## Custom-tool call history portability
+
+On 2026-11-28 an existing Codex thread's `apply_patch` history contained a
+`custom_tool_call` with an `fc_` item ID; the public API rejected it, requiring
+the `ctc` prefix. The `openai-api` forwarder now canonicalizes only `fc_`
+IDs on `custom_tool_call` items to `ctc_`, preserving the `call_id`, the
+paired output and all other fields. Ordinary function calls, already canonical
+or absent IDs, and other providers are left unchanged. The rule applies
+whether or not the request stores the response.
+If the replacement ID is already present in the input, the forwarder omits
+the optional item ID instead of creating a duplicate; it retains `call_id`.
+Both a canonical `ctc_` ID and an omitted ID were accepted by real OpenAI
+API requests with paired custom-tool output on 2026-11-28. Those requests
+tested the upstream contract through the previously running forwarder, not
+the deployment of this new normalization.
+
 ## Regression evidence
 
 - `node --test --test-timeout=180000 test/generic-routing.test.mjs`: 13/13 pass.

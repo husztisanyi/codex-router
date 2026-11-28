@@ -368,6 +368,15 @@ test("openai-api stateless replay repairs references and applies only its safe d
       } });
       return;
     }
+    const invalidCustomCall = body.input?.find((item) =>
+      item?.type === "custom_tool_call" && String(item.id || "").startsWith("fc_"));
+    if (body.model === model.upstreamModel && invalidCustomCall) {
+      json(response, 400, { error: {
+        type: "invalid_request_error",
+        message: `Invalid 'input[0].id': '${invalidCustomCall.id}'. Expected an ID that begins with 'ctc'.`,
+      } });
+      return;
+    }
     json(response, 200, {
       id: "resp_openai_api_stateless",
       object: "response",
@@ -475,6 +484,18 @@ test("openai-api stateless replay repairs references and applies only its safe d
     execution: "client",
     tools: [],
   };
+  const customCall = {
+    type: "custom_tool_call",
+    id: "fc_7de30d7548844dddbeec6e8ac21ae8e0",
+    call_id: "call_custom_patch",
+    name: "apply_patch",
+    input: "*** Begin Patch\n*** End Patch",
+    status: "completed",
+  };
+  const customOutput = { type: "custom_tool_call_output", call_id: "call_custom_patch", output: "ok" };
+  const ordinaryCall = { type: "function_call", id: "fc_ordinary", call_id: "call_regular", name: "read", arguments: "{}" };
+  const canonicalCustomCall = { ...customCall, id: "ctc_7de30d7548844dddbeec6e8ac21ae8e0", call_id: "call_existing" };
+  const anonymousCustomCall = { type: "custom_tool_call", call_id: "call_anonymous", name: "apply_patch", input: "patch" };
 
   try {
     await waitForForwarder(forwarderPort, forwarder);
@@ -485,7 +506,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
         model: `responses/${model.gatewayModel}`,
         store: false,
         include: ["message.output_text.logprobs"],
-        input: [user, unresolvedReasoning, encryptedReasoning, toolSearchCall, toolSearchOutput, bareReference, user],
+        input: [user, unresolvedReasoning, encryptedReasoning, toolSearchCall, toolSearchOutput, customCall, customOutput, ordinaryCall, bareReference, user],
       }),
     });
     const responseBody = await response.json();
@@ -502,6 +523,9 @@ test("openai-api stateless replay repairs references and applies only its safe d
       encryptedReasoning,
       { ...toolSearchCall, id: "tsc_0a8bc8eb42444d56b392630949d856e4" },
       toolSearchOutput,
+      { ...customCall, id: "ctc_7de30d7548844dddbeec6e8ac21ae8e0" },
+      customOutput,
+      ordinaryCall,
       user,
     ], "the portable tool-search call ID is canonicalized and unrelated history is preserved");
     assert.match(forwarder.testErrors(), /dropped=2 non-replayable reasoning reference/);
@@ -543,7 +567,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
       body: JSON.stringify({
         model: `responses/${model.gatewayModel}`,
         store: true,
-        input: [user, toolSearchCall],
+        input: [user, toolSearchCall, customCall, customOutput, canonicalCustomCall, anonymousCustomCall],
       }),
     });
     assert.equal(storedResponse.status, 200, forwarder.testErrors());
@@ -553,6 +577,13 @@ test("openai-api stateless replay repairs references and applies only its safe d
     assert.equal(upstreamRequests[3].body.input[1].id,
       "tsc_0a8bc8eb42444d56b392630949d856e4",
       "the tool-search ID repair is also required when the public API stores the turn");
+    const { id: _customId, ...customCallWithoutId } = customCall;
+    assert.deepEqual(upstreamRequests[3].body.input.slice(2), [
+      customCallWithoutId,
+      customOutput,
+      canonicalCustomCall,
+      anonymousCustomCall,
+    ], "a colliding item ID is omitted while the custom call and paired output are retained");
 
 
     const otherProviderResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
@@ -561,7 +592,7 @@ test("openai-api stateless replay repairs references and applies only its safe d
       body: JSON.stringify({
         model: `responses/${otherModel.gatewayModel}`,
         store: false,
-        input: [user, toolSearchCall],
+        input: [user, toolSearchCall, customCall],
       }),
     });
     assert.equal(otherProviderResponse.status, 200, forwarder.testErrors());
@@ -570,6 +601,8 @@ test("openai-api stateless replay repairs references and applies only its safe d
       "the OpenAI API budget must not leak to another generic Responses provider");
     assert.equal(upstreamRequests[4].body.input[1].id, toolSearchCall.id,
       "the tool-search ID repair must not leak to another Responses provider");
+    assert.deepEqual(upstreamRequests[4].body.input[2], customCall,
+      "the custom call ID repair must not leak to another Responses provider");
 
     const smallModelResponse = await fetch(`http://127.0.0.1:${forwarderPort}/v1/responses`, {
       method: "POST",
