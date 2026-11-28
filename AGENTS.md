@@ -2557,9 +2557,10 @@ ordinary text. Tencent Hy4 Preview writes
 `<tool_calls:NONCE><tool_call:NONCE>name<arg_key:NONCE>k</arg_key:NONCE><arg_value:NONCE>v</arg_value:NONCE>...`
 on the reasoning channel. MiniMax M3 on `opencode-go-responses` writes
 `]<]minimax[>[<invoke name="tool">]<]minimax[>[<arg>value]...` as the
-assistant's final text. Nothing reaches the `tool_calls` array on a leaked
-turn, so without recovery Codex sees an empty answer or raw control markup
-instead of a `function_call`.
+assistant's final text. A later Hermes capture put a backslash before every
+tag-opening angle bracket (`]<]minimax[>[\<invoke ...`). Nothing reaches the
+`tool_calls` array on a leaked turn, so without recovery Codex sees an empty
+answer or raw control markup instead of a `function_call`.
 
 `src/leaked-tool-call-recovery.mjs` parses each evidenced syntax back into real
 `function_call` items.
@@ -2574,9 +2575,12 @@ instead of a `function_call`.
    must repeat it. Do not hardcode it.
 3. **MiniMax arguments use the captured sentinel contract.** Every inner tag
    must carry `]<]minimax[>[`, and the opening argument must have its matching
-   sentinel-prefixed close. The single live capture that mislabelled its
-   `yield_time_ms` closing tags is accepted only through its exact evidenced
-   tail shape; other mismatches recover nothing.
+   sentinel-prefixed close. The opening angle bracket may carry the later
+   capture's one backslash, consistently across the invoke and argument tags;
+   the delimiter prefix itself remains mandatory. The live capture that
+   mislabelled its `yield_time_ms` closing tags is accepted only through its
+   exact evidenced tail shape in either spelling; other mismatches recover
+   nothing.
 4. **One item contributes its calls once.** Delta, `.done` snapshot, stored
    item, and terminal `response.output` can repeat the same span. Recovery is
    keyed by output index, and terminal output is cleaned before recovered calls
