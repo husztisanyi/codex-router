@@ -73,6 +73,36 @@ This proves the managed service handoff and healthy start. A destructive
 crash-injection test was not performed because other live chats immediately
 resumed through the router.
 
+## Reasoning-alias regression closure
+
+After the protected OpenAI API credential was refreshed through Infisical, the
+plain Terra no-effort probe returned HTTP 200. The effort-bearing probe still
+returned a local HTTP 400 because Codex sent both `reasoning.effort` and the
+legacy `reasoning_effort`; the strict Responses normalizer correctly rejected
+that ambiguous pair before any upstream request.
+
+Commit `20cf1e420f18e33ada7e4ba521c54cbe7856c533` resolves the boundary
+condition by collapsing the two aliases only when their values agree. A
+conflicting pair remains a fail-closed error. The change is covered by the
+adapter regression suite and received an independent APPROVE review.
+
+Live acceptance after the fix:
+
+| Model | Basic | Streaming | Tool calling | Stateless tool result | Compaction |
+| --- | --- | --- | --- | --- | --- |
+| Terra (api), medium | PASS | PASS | PASS | PASS | PASS |
+| Sol (api), medium | PASS | PASS | PASS | PASS | PASS |
+
+The latest usage rows for both models are `HTTP 200`, outcome `completed`, with
+positive input and output token counts. These checks ran while new user traffic
+was already active, so they also exercised normal concurrent operation.
+
+The managed `Codex Router` task is enabled and running with an interactive logon
+trigger plus a one-minute heartbeat/repetition trigger. Its hidden launcher uses
+`IgnoreNew`, `StartWhenAvailable`, and automatic restart settings. A restart
+through the service control path returned to `ok:true`, `degraded:[]`; the
+observed task result `0x800710E0` is the expected ignored duplicate heartbeat
+while the task is already running, not evidence that logon startup is absent.
 ## Remaining platform boundary
 
 The Andor local llama route and Mac Studio bridge were not listening during
