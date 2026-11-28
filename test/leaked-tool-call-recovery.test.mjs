@@ -212,6 +212,22 @@ test("malformed MiniMax invoke markup is relayed instead of executed", () => {
     undefined,
     "inner control tags must carry the MiniMax sentinel",
   );
+  assert.equal(
+    parseLeakedToolCalls(MINIMAX_ESCAPED_LIVE.replace(
+      "]<]minimax[>[\\<invoke",
+      "]<]minimax[>[<invoke",
+    )),
+    undefined,
+    "an escaped argument span cannot attach to an unescaped invoke",
+  );
+  assert.equal(
+    parseLeakedToolCalls(MINIMAX_LIVE.replace(
+      "]<]minimax[>[<invoke",
+      "]<]minimax[>[\\<invoke",
+    )),
+    undefined,
+    "an unescaped argument span cannot attach to an escaped invoke",
+  );
   assert.equal(parseLeakedToolCalls("<]minimax[>[<invoke name=\"exec_command\">"), undefined);
 });
 

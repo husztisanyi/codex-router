@@ -90,7 +90,7 @@ const MINIMAX_CLOSE = `${MINIMAX_SENTINEL}</invoke>`;
 const MINIMAX_ESCAPED_CLOSE = `${MINIMAX_SENTINEL}\\</invoke>`;
 const MINIMAX_CLOSES = [MINIMAX_CLOSE, MINIMAX_ESCAPED_CLOSE];
 const MINIMAX_HEAD_RE =
-  /^\]<\]minimax\[>\[\\?<invoke\s+name="[A-Za-z0-9_.-]{1,128}">/;
+  /^\]<\]minimax\[>\[(\\)?<invoke\s+name="[A-Za-z0-9_.-]{1,128}">/;
 // Longest an opening tag can be before it is decidably not one.
 const MAX_OPEN_LEN = Math.max(
   OPEN_MARKER.length + 32 + 1,
@@ -169,36 +169,42 @@ function parseSpanBody(body, nonce) {
 // Strip every well-formed leaked span from a complete string and return the
 // calls it carried. Returns undefined when the text carries no recoverable
 // call, so callers can relay the original untouched.
-function parseKnownMiniMaxTimingTail(rest) {
+function parseKnownMiniMaxTimingTail(rest, escapedTags) {
   // One live MiniMax capture labelled the closing timing tags incorrectly:
   // <yield_time_ms>20000</yield_time_tokens>2500 ...
   // MiniMax also sometimes escapes each opening angle bracket with a
   // backslash. Accept only these two evidenced shapes. Any other mismatch is
   // relayed as text and recovered as no call.
-  const escaped = MINIMAX_SENTINEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const sentinelPattern = MINIMAX_SENTINEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapePattern = escapedTags ? "\\\\" : "";
   const pattern = new RegExp(
-    `^${escaped}\\\\?<yield_time_ms>(\\d+)` +
-    `${escaped}\\\\?</yield_time_tokens>\\d+` +
-    `${escaped}\\\\?</max_output_tokens>\\d+` +
-    `${escaped}\\\\?</max_output_tokens>$`,
+    `^${sentinelPattern}${escapePattern}<yield_time_ms>(\\d+)` +
+    `${sentinelPattern}${escapePattern}</yield_time_tokens>\\d+` +
+    `${sentinelPattern}${escapePattern}</max_output_tokens>\\d+` +
+    `${sentinelPattern}${escapePattern}</max_output_tokens>$`,
   );
   return pattern.exec(rest);
 }
 
-function parseMiniMaxSpanBody(body) {
+function parseMiniMaxSpanBody(body, escapedTags) {
   const args = {};
   let rest = body;
   while (rest) {
     if (!rest.startsWith(MINIMAX_SENTINEL)) return undefined;
     let openAt = MINIMAX_SENTINEL.length;
-    if (rest[openAt] === "\\") openAt += 1;
+    if (escapedTags) {
+      if (rest[openAt] !== "\\") return undefined;
+      openAt += 1;
+    } else if (rest[openAt] === "\\") {
+      return undefined;
+    }
     if (rest[openAt] !== "<" || rest[openAt + 1] === "/") return undefined;
     const openEnd = rest.indexOf(">", openAt + 2);
     if (openEnd === -1) return undefined;
     const key = rest.slice(openAt + 1, openEnd);
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) return undefined;
     const valueStart = openEnd + 1;
-    const escape = rest[MINIMAX_SENTINEL.length] === "\\" ? "\\" : "";
+    const escape = escapedTags ? "\\" : "";
     const close = `${MINIMAX_SENTINEL}${escape}</${key}>`;
     const closeAt = rest.indexOf(close, valueStart);
     if (closeAt !== -1) {
@@ -207,7 +213,7 @@ function parseMiniMaxSpanBody(body) {
       continue;
     }
     if (key === "yield_time_ms") {
-      const timing = parseKnownMiniMaxTimingTail(rest);
+      const timing = parseKnownMiniMaxTimingTail(rest, escapedTags);
       if (timing) {
         args[key] = readArgumentValue(timing[1]);
         rest = "";
@@ -228,9 +234,12 @@ function findMiniMaxInvoke(text, from = 0) {
   return found;
 }
 
-function findMiniMaxClose(text, from = 0) {
+function findMiniMaxClose(text, from = 0, escapedTags) {
   let found;
-  for (const marker of MINIMAX_CLOSES) {
+  const markers = escapedTags === undefined
+    ? MINIMAX_CLOSES
+    : [escapedTags ? MINIMAX_ESCAPED_CLOSE : MINIMAX_CLOSE];
+  for (const marker of markers) {
     const at = text.indexOf(marker, from);
     if (at !== -1 && (!found || at < found.at)) found = { at, marker };
   }
@@ -253,13 +262,15 @@ function parseMiniMaxLeakedToolCalls(text) {
     const nameStart = opening.at + opening.marker.length;
     const nameTail = rest.slice(nameStart);
     const nameMatch = /^name="([A-Za-z0-9_.-]{1,128})">/.exec(nameTail);
-    const closing = findMiniMaxClose(rest, nameStart);
+    const escapedTags = opening.marker === MINIMAX_ESCAPED_INVOKE_PREFIX;
+    const closing = findMiniMaxClose(rest, nameStart, escapedTags);
     if (!nameMatch || !closing) {
       cleaned += rest;
       break;
     }
     const args = parseMiniMaxSpanBody(
       rest.slice(nameStart + nameMatch[0].length, closing.at),
+      escapedTags,
     );
     if (!args) {
       cleaned += rest.slice(0, closing.at + closing.marker.length);
@@ -430,14 +441,15 @@ class LeakedSpanStream {
       const closeTag = this.#kind === "hy4"
         ? `</tool_calls:${head[1]}>`
         : undefined;
+      const minimaxEscaped = this.#kind === "minimax" && head[1] === "\\";
       const closing = closeTag
         ? { at: this.#unsearched.indexOf(closeTag), marker: closeTag }
-        : findMiniMaxClose(this.#unsearched);
+        : findMiniMaxClose(this.#unsearched, 0, minimaxEscaped);
       if (!closing || closing.at === -1) {
         // Keep only enough to catch a tag split across this boundary.
         const maxCloseLen = closeTag
           ? closeTag.length
-          : Math.max(...MINIMAX_CLOSES.map((tag) => tag.length));
+          : (minimaxEscaped ? MINIMAX_ESCAPED_CLOSE : MINIMAX_CLOSE).length;
         const keep = Math.min(this.#unsearched.length, maxCloseLen - 1);
         this.#unsearchedBase += this.#unsearched.length - keep;
         this.#unsearched = this.#unsearched.slice(this.#unsearched.length - keep);
