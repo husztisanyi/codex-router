@@ -3603,6 +3603,33 @@ test("router normalizes reasoning and removes only redundant native references",
       stored.input.find((item) => item?.id === mixedSummaryReasoning.id),
       mixedSummaryReasoning,
     );
+    // Codex supplies its own credential but ordinary responses use store:false.
+    // An rs_ item without ciphertext cannot be fetched from the upstream.
+    const directStateless = await fetch(`${routerBase(routerPort)}/responses`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer DIRECT_NATIVE_CALLER_TOKEN",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "gpt-5.6-sol",
+        store: false,
+        input: [
+          { type: "reasoning", id: "rs_missing", summary: [{ type: "summary_text", text: "draft" }], encrypted_content: null },
+          { type: "item_reference", id: "rs_missing" },
+          unknownOpaqueReasoning,
+          nonReasoningReference,
+          userMessage,
+        ],
+      }),
+    });
+    assert.equal(directStateless.status, 200);
+    assert.deepEqual(nativeRequests[4].body.input, [
+      unknownOpaqueReasoning,
+      nonReasoningReference,
+      userMessage,
+    ]);
+    assert.equal(nativeRequests[4].body.store, false);
     assert.equal(
       existsSync(path.join(testRoot, "state", "signed-provider-mode.json")),
       false,
