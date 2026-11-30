@@ -2776,6 +2776,12 @@ function normalizeNativeInput(
       });
       return reasoning === undefined ? [] : nativeReasoningReplay(reasoning);
     }
+    // Codex can retain a generic function-call ID on a client tool search.
+    // The native endpoint requires its own item prefix; call_id still pairs
+    // the search with its output and is deliberately left unchanged.
+    if (item?.type === "tool_search_call" && typeof item.id === "string" && item.id.startsWith("fc_")) {
+      item = { ...item, id: `tsc_${item.id.slice(3)}` };
+    }
     if (
       dropUnstoredReasoningReferences &&
       item?.type === "item_reference" &&

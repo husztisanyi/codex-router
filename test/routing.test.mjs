@@ -3617,6 +3617,8 @@ test("router normalizes reasoning and removes only redundant native references",
         input: [
           { type: "reasoning", id: "rs_missing", summary: [{ type: "summary_text", text: "draft" }], encrypted_content: null },
           { type: "item_reference", id: "rs_missing" },
+          { type: "tool_search_call", id: "fc_search", call_id: "search_1", execution: "client", arguments: { query: "image" } },
+          { type: "tool_search_output", call_id: "search_1", execution: "client", tools: [] },
           unknownOpaqueReasoning,
           nonReasoningReference,
           userMessage,
@@ -3625,6 +3627,8 @@ test("router normalizes reasoning and removes only redundant native references",
     });
     assert.equal(directStateless.status, 200);
     assert.deepEqual(nativeRequests[4].body.input, [
+      { type: "tool_search_call", id: "tsc_search", call_id: "search_1", execution: "client", arguments: { query: "image" } },
+      { type: "tool_search_output", call_id: "search_1", execution: "client", tools: [] },
       unknownOpaqueReasoning,
       nonReasoningReference,
       userMessage,

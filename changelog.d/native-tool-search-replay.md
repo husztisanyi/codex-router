@@ -1,0 +1,1 @@
+- Repair Codex client tool-search item IDs when replaying history to the native Responses endpoint.
