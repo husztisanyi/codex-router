@@ -415,6 +415,10 @@ function streamState({ pinResponseId = false, onInvalid } = {}) {
     outputIndex: 0,
     itemIndexes: new Map(),
     sawEvent: false,
+    // A Responses `error` event is a diagnosis, not the only terminal: the
+    // OpenAI API follows it with `response.failed`. Keep it separate so that
+    // structured terminal can still be relayed.
+    sawStreamError: false,
     terminal: false,
     invalid: false,
   };
@@ -480,15 +484,33 @@ function normalizeResponsesEvent(frame, state, flatToNative) {
   const data = frameData(frame);
   state.sawEvent = true;
   if (state.invalid) return "";
+  const genericErrorFrame = frame.event === "error" ||
+    (data && typeof data === "object" && !Array.isArray(data) && data.type === "error");
   if (state.terminal && data !== "[DONE]") {
     // Real data after the terminal event is still refused. Only a keep-alive,
     // which cannot change a finished response, is dropped.
     if (keepAliveFrame(frame, data)) return "";
     return invalidStream(state, "The Responses stream emitted data after its terminal event.");
   }
-  if (frame.event === "error") state.terminal = true;
+  // The OpenAI API sends a standalone `error` event before the structured
+  // `response.failed` terminal. Treating the first as terminal made this
+  // transform refuse the real terminal as post-terminal data, replacing the
+  // provider's code and message with `invalid_responses_stream`. The error is
+  // kept as a diagnostic; only a true terminal (or [DONE]) ends the stream.
+  if (state.sawStreamError && data !== "[DONE]") {
+    if (genericErrorFrame || keepAliveFrame(frame, data)) return "";
+    const terminal = data && typeof data === "object" && !Array.isArray(data) &&
+      typeof data.type === "string" && TERMINAL_EVENTS.has(data.type);
+    if (!terminal) {
+      return invalidStream(state, "The Responses stream emitted data after its error event.");
+    }
+  }
+  if (genericErrorFrame) {
+    state.sawStreamError = true;
+    return serializeFrame(frame, data);
+  }
   if (data === "[DONE]") {
-    if (!state.terminal) {
+    if (!state.terminal && !state.sawStreamError) {
       return invalidStream(state, "The Responses stream ended without a terminal event.");
     }
     state.terminal = true;
@@ -616,7 +638,9 @@ export function createResponsesStreamTransform(flatToNative = new Map(), options
           const normalized = normalizeResponsesEvent(parseFrame(buffer), state, flatToNative);
           if (normalized) this.push(normalized);
         }
-        if (state.sawEvent && !state.terminal && !state.invalid) {
+        // An upstream that already sent an `error` frame has diagnosed the
+        // failure; do not append a second, less specific one.
+        if (state.sawEvent && !state.terminal && !state.invalid && !state.sawStreamError) {
           try {
             state.onInvalid?.("The upstream Responses stream ended before a terminal event.");
           } catch {}

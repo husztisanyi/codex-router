@@ -2853,6 +2853,39 @@ function extractUserMessages(input) {
   return messages;
 }
 
+const STREAM_ERROR_MESSAGE_LIMIT = 512;
+const STREAM_ERROR_CODE_LIMIT = 128;
+
+// The OpenAI API can emit an out-of-band `error` event and then a structured
+// `response.failed` terminal. Keep the bounded code/message from either so the
+// compaction path can report the provider's diagnosis instead of replacing it
+// with a generic stream-ended sentence.
+function responsesStreamErrorDetail(event) {
+  const nested = event?.error;
+  const responseError = event?.response?.error;
+  const candidate = nested && typeof nested === "object" && !Array.isArray(nested)
+    ? nested
+    : responseError && typeof responseError === "object" && !Array.isArray(responseError)
+      ? responseError
+      : undefined;
+  const message =
+    (typeof candidate?.message === "string" && candidate.message) ||
+    (typeof nested === "string" && nested) ||
+    (typeof event?.message === "string" && event.message) ||
+    undefined;
+  const code =
+    (typeof candidate?.code === "string" && candidate.code) ||
+    (typeof event?.code === "string" && event.code) ||
+    undefined;
+  const type = typeof candidate?.type === "string" ? candidate.type : undefined;
+  if (!message && !code) return undefined;
+  return {
+    ...(code ? { code: code.slice(0, STREAM_ERROR_CODE_LIMIT) } : {}),
+    ...(type ? { type: type.slice(0, STREAM_ERROR_CODE_LIMIT) } : {}),
+    ...(message ? { message: message.slice(0, STREAM_ERROR_MESSAGE_LIMIT) } : {}),
+  };
+}
+
 // A streamed compaction arrives as Responses SSE. The terminal
 // `response.completed` event carries the same full response object a
 // non-streaming call would have returned, so unwrapping it keeps the rest of
@@ -2882,6 +2915,7 @@ function responsesSseToResponse(bytes) {
 
   let completed;
   let reportedUsage;
+  let streamError;
   const outcome = new ResponseOutcomeObserver();
   const events = new Map();
   for (const payload of payloads) {
@@ -2893,6 +2927,9 @@ function responsesSseToResponse(bytes) {
     }
     const type = typeof event?.type === "string" ? event.type : "unknown";
     events.set(type, (events.get(type) || 0) + 1);
+    if (type === "error" || type === "response.failed" || type === "response.error") {
+      streamError = responsesStreamErrorDetail(event) || streamError;
+    }
     outcome.observe(event);
     const eventUsage = event?.response?.usage ?? event?.usage;
     if (eventUsage && typeof eventUsage === "object" && !Array.isArray(eventUsage)) {
@@ -2913,6 +2950,7 @@ function responsesSseToResponse(bytes) {
     reportedUsage,
     summary,
     terminalFailed,
+    error: streamError,
   };
 }
 
@@ -3336,15 +3374,21 @@ async function summarize(request, payload, route, signal, { allowFailover = true
         incompleteGeneration = sent.upstream.ok;
         console.error(
           `[codex-router] compaction stream ended without a usable response model=${attemptRoute.slug}` +
-            ` events=${unwrapped.summary}${unwrapped.terminalFailed ? " terminal=failed" : ""}`,
+            ` events=${unwrapped.summary}${unwrapped.terminalFailed ? " terminal=failed" : ""}` +
+            (unwrapped.error?.code ? ` code=${JSON.stringify(unwrapped.error.code)}` : ""),
         );
         upstreamOk = false;
-        if (incompleteGeneration) upstreamStatus = 502;
+        if (incompleteGeneration) {
+          upstreamStatus = unwrapped.error?.type === "invalid_request_error" ? 400 : 502;
+        }
         parsed = {
           error: {
-            message: unwrapped.terminalFailed
-              ? "Compact stream ended with a failed or incomplete response."
-              : "Compact stream ended without a completed response.",
+            message: unwrapped.error?.message ||
+              (unwrapped.terminalFailed
+                ? "Compact stream ended with a failed or incomplete response."
+                : "Compact stream ended without a completed response."),
+            ...(unwrapped.error?.code ? { code: unwrapped.error.code } : {}),
+            ...(unwrapped.error?.type ? { type: unwrapped.error.type } : {}),
           },
         };
       }
