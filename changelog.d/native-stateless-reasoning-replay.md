@@ -1,0 +1,1 @@
+- Fix native Codex requests with `store: false` failing on stale reasoning references while preserving replayable encrypted reasoning.

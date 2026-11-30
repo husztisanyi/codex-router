@@ -5266,12 +5266,14 @@ async function handleResponses(request, response, requestUrl) {
       // it means (#862); a caller with its own credential is relayed as sent.
       if (substitutedCaller) native.input = nativeInputAsList(native.input);
       if (Array.isArray(native.input)) {
+        const statelessReplay = substitutedCaller || native.store === false;
         native.input = normalizeNativeInput(native.input, {
-          // Every substituted caller needs provenance-safe full reasoning.
+          // Stateless requests need replayable reasoning regardless of who
+          // supplies the upstream credential.
           // V1 compaction alone has a stored-reference contract, so it keeps
           // bare rs_ references while ordinary/V2 stateless replay drops them.
-          statelessReasoning: substitutedCaller,
-          dropUnstoredReasoningReferences: substitutedCaller && !compactV1,
+          statelessReasoning: statelessReplay,
+          dropUnstoredReasoningReferences: statelessReplay && !compactV1,
         });
         // Native turns leave here as stateless full conversations (the
         // previous_response_id below is stripped), so an old tool result costs
