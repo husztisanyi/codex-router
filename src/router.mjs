@@ -590,6 +590,7 @@ const agentPayloadCacheMetrics = {
   expirations: 0,
   evictions: 0,
   coalesced: 0,
+  invalidPayloadFallbacks: 0,
 };
 
 const requestProgress = createRequestProgress();
@@ -1935,20 +1936,23 @@ function nativeAgentRelayUnauthorizedError() {
 }
 
 function purgeExpiredAgentRelayFailures(now = Date.now()) {
-  for (const [key, expiresAt] of agentPayloadRelayFailures) {
-    if (expiresAt <= now) agentPayloadRelayFailures.delete(key);
+  for (const [key, failure] of agentPayloadRelayFailures) {
+    if (failure.expiresAt <= now) agentPayloadRelayFailures.delete(key);
   }
 }
 
-function agentRelayFailureActive(key, now = Date.now()) {
+function agentRelayFailure(key, now = Date.now()) {
   purgeExpiredAgentRelayFailures(now);
-  return agentPayloadRelayFailures.has(key);
+  return agentPayloadRelayFailures.get(key)?.kind;
 }
 
-function rememberAgentRelayFailure(key, now = Date.now()) {
+function rememberAgentRelayFailure(key, kind = "rate_limited", now = Date.now()) {
   purgeExpiredAgentRelayFailures(now);
   agentPayloadRelayFailures.delete(key);
-  agentPayloadRelayFailures.set(key, now + AGENT_RELAY_FAILURE_BACKOFF_MS);
+  agentPayloadRelayFailures.set(key, {
+    expiresAt: now + AGENT_RELAY_FAILURE_BACKOFF_MS,
+    kind,
+  });
   while (agentPayloadRelayFailures.size > AGENT_RELAY_FAILURE_MAX_ENTRIES) {
     agentPayloadRelayFailures.delete(agentPayloadRelayFailures.keys().next().value);
   }
@@ -2085,6 +2089,14 @@ async function relayEncryptedAgentPayloadOnce(
     if (upstream.status === 401) {
       throw nativeAgentRelayUnauthorizedError();
     }
+    if (upstream.status === 400) {
+      rememberAgentRelayFailure(cacheKey, "invalid_payload");
+      console.error(
+        "[codex-router] encrypted collaboration payload was rejected by the native endpoint; " +
+          "continuing the routed turn without its encrypted contents",
+      );
+      throw agentRelayError("invalid_payload");
+    }
     const error = new Error(
       `Native collaboration payload relay failed with HTTP ${upstream.status}.`,
     );
@@ -2148,7 +2160,9 @@ async function relayEncryptedAgentPayload(request, item, encrypted, signal) {
   const key = agentPayloadCacheKey(encrypted, accountScope);
   const cached = cachedAgentPayload(key);
   if (cached !== undefined) return cached;
-  if (agentRelayFailureActive(key)) throw nativeAgentRelayRateLimitError();
+  const previousFailure = agentRelayFailure(key);
+  if (previousFailure === "invalid_payload") throw agentRelayError("invalid_payload");
+  if (previousFailure) throw nativeAgentRelayRateLimitError();
   const pending = agentPayloadCacheInFlight.get(key);
   if (pending) {
     agentPayloadCacheMetrics.coalesced += 1;
@@ -2189,9 +2203,30 @@ async function normalizeRoutedAgentInput(request, input, signal) {
       output.push(item);
       continue;
     }
-    const plaintext = payload.native
-      ? await relayEncryptedAgentPayload(request, item, payload.content, signal)
-      : payload.content;
+    let plaintext;
+    try {
+      plaintext = payload.native
+        ? await relayEncryptedAgentPayload(request, item, payload.content, signal)
+        : payload.content;
+    } catch (error) {
+      if (!payload.native || error?.code !== "ERR_NATIVE_AGENT_RELAY_INVALID_PAYLOAD") {
+        throw error;
+      }
+      agentPayloadCacheMetrics.invalidPayloadFallbacks += 1;
+      output.push({
+        ...item,
+        content: [
+          ...item.content.filter((part) => part?.type !== "encrypted_content"),
+          {
+            type: "input_text",
+            text:
+              "[The encrypted collaboration payload could not be decoded for this model switch. " +
+              "The original payload is unavailable.]",
+          },
+        ],
+      });
+      continue;
+    }
     output.push({
       ...item,
       content: [

@@ -1,0 +1,1 @@
+- Continue routed turns with a visible placeholder when a historical encrypted collaboration payload is permanently rejected by the native endpoint, instead of returning a 502 to every retry.

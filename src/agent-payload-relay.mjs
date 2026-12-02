@@ -9,6 +9,7 @@ export const AGENT_PAYLOAD_RELAY_TOOL = "relay_external_agent_payload";
 const FAILURES = {
   rate_limited: [429, "ERR_NATIVE_AGENT_RELAY_RATE_LIMITED", "is rate limited"],
   unauthorized: [401, "ERR_NATIVE_AGENT_RELAY_UNAUTHORIZED", "requires refreshed authentication"],
+  invalid_payload: [502, "ERR_NATIVE_AGENT_RELAY_INVALID_PAYLOAD", "received an invalid payload"],
   upstream_failed: [502, "ERR_NATIVE_AGENT_RELAY_UPSTREAM_FAILED", "failed upstream"],
   incomplete: [502, "ERR_NATIVE_AGENT_RELAY_INCOMPLETE", "ended before completion"],
   invalid_stream: [502, "ERR_NATIVE_AGENT_RELAY_INVALID_STREAM", "returned an invalid response stream"],

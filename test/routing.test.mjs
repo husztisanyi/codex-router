@@ -1870,6 +1870,74 @@ test("router relays encrypted Codex subagent payloads before external routing", 
   }
 });
 
+test("router continues with a visible placeholder after a permanent native relay 400", async () => {
+  let nativeRequests = 0;
+  const native = await mockServer(async (request, response) => {
+    nativeRequests += 1;
+    await bodyJson(request);
+    json(response, 400, { detail: "Bad Request" });
+  });
+  const gatewayRequests = [];
+  const gateway = await mockServer(async (request, response) => {
+    gatewayRequests.push(await bodyJson(request));
+    json(response, 200, { route: "external" });
+  });
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_NATIVE_BASE_URL: `http://127.0.0.1:${native.port}/backend-api/codex`,
+    CODEX_ROUTER_GATEWAY_BASE_URL: `http://127.0.0.1:${gateway.port}/v1`,
+    CODEX_ROUTER_AGENT_RELAY_FAILURE_BACKOFF_MS: "60000",
+    CODEX_ROUTER_QUIET: "1",
+  });
+  const relayRequest = () => fetch(`${routerBase(routerPort)}/responses`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer CHATGPT_SESSION_TOKEN",
+      "ChatGPT-Account-Id": "account-id",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: "kimi-oauth/k3",
+      stream: false,
+      input: [
+        {
+          type: "agent_message",
+          content: [
+            {
+              type: "input_text",
+              text: "Message Type: MESSAGE\nSender: /root\nPayload:\n",
+            },
+            { type: "encrypted_content", encrypted_content: "gAAAAA-expired-payload=" },
+          ],
+        },
+      ],
+    }),
+  });
+
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+    const first = await relayRequest();
+    assert.equal(first.status, 200, await first.text());
+    assert.equal(nativeRequests, 1);
+    assert.equal(gatewayRequests.length, 1);
+    const firstContent = gatewayRequests[0].input[0].content;
+    assert.equal(firstContent.some((part) => part.type === "encrypted_content"), false);
+    assert.match(firstContent.at(-1).text, /encrypted collaboration payload could not be decoded/i);
+
+    const second = await relayRequest();
+    assert.equal(second.status, 200, await second.text());
+    assert.equal(nativeRequests, 1, "the same invalid payload must not be retried on every request");
+    assert.equal(gatewayRequests.length, 2);
+
+    const health = await (await fetch(`${routerBase(routerPort)}/health`)).json();
+    assert.equal(health.resources.agentPayloadCache.invalidPayloadFallbacks, 2);
+  } finally {
+    await stopChild(router);
+    await Promise.all([closeServer(native.server), closeServer(gateway.server)]);
+  }
+});
+
 test("router preserves relay 401 so Codex can refresh authentication", async () => {
   let nativeRequests = 0;
   const native = await mockServer(async (_request, response) => {
