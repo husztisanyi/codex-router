@@ -267,6 +267,7 @@ import {
   supportsOpenAIModelEndpoint,
 } from "./openai-endpoint-policy.mjs";
 import { recordUsageEvent } from "./usage-events.mjs";
+import { ardiGatewayHeaders, withArdiRequest } from "./ardi-metadata.mjs";
 import {
   assertGoalContinuationProgress,
   GoalContinuationNoProgressError,
@@ -1077,6 +1078,7 @@ function routedHeaders() {
     "Content-Type": "application/json",
     "Accept-Encoding": "identity",
     "User-Agent": `codex-router/${VERSION}`,
+    ...ardiGatewayHeaders(GATEWAY_BASE, process.env.CODEX_ROUTER_ARDI_GATEWAY_ORIGIN),
   };
 }
 
@@ -7278,15 +7280,15 @@ async function handleRequest(request, response) {
       requestUrl.pathname,
     )
   ) {
-    await handleResponses(request, response, requestUrl);
+    await withArdiRequest(request.headers, () => handleResponses(request, response, requestUrl));
     return;
   }
   if (request.method === "POST" && NATIVE_IMAGE_PATHS.has(requestUrl.pathname)) {
-    await handleNativeRequest(request, response, requestUrl, "gpt-image-2");
+    await withArdiRequest(request.headers, () => handleNativeRequest(request, response, requestUrl, "gpt-image-2"));
     return;
   }
   if (request.method === "POST" && NATIVE_SEARCH_PATHS.has(requestUrl.pathname)) {
-    await handleNativeRequest(request, response, requestUrl, "web-search");
+    await withArdiRequest(request.headers, () => handleNativeRequest(request, response, requestUrl, "web-search"));
     return;
   }
   writeJson(response, 404, {

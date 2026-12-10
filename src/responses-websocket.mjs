@@ -4,6 +4,7 @@ import { TextDecoder } from "node:util";
 import { boundImagePayload, boundedJsonByteLength, MAX_REQUEST_JSON_DEPTH } from "./prompt-image-budget.mjs";
 
 import { authenticatedRoute, secretEqual } from "./caller-auth.mjs";
+import { ardiLoopbackHeaders } from "./ardi-metadata.mjs";
 import {
   MAX_BODY_BYTES,
   MAX_BUFFERED_RESPONSE_BYTES,
@@ -224,6 +225,7 @@ function loopbackHeaders(
   const headers = {
     accept: "text/event-stream",
     "content-type": "application/json",
+    ...ardiLoopbackHeaders(request.headers),
   };
   for (const name of FORWARDED_REQUEST_HEADERS) {
     let value = request.headers[name];

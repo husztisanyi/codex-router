@@ -1,0 +1,1 @@
+- Record optional ARDI program, task, run, role, agent, runtime and budget scope in router usage events and forward attribution to an explicitly configured LiteLLM gateway.

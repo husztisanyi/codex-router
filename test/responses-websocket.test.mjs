@@ -616,6 +616,14 @@ test("accepts an injected direct-bearer policy without weakening pre-upgrade aut
 });
 
 test("relays canonical per-request metadata through HTTP and never forwards the caller capability", async (t) => {
+  const ardi = {
+    "x-ardi-program": "fixture",
+    "x-ardi-task": "task-1",
+    "x-ardi-run": "run-1",
+    "x-ardi-role": "reviewer",
+    "x-ardi-agent": "reviewer-fixture",
+    "x-ardi-runtime": "codex",
+  };
   const bodies = [];
   const authorizations = [];
   const betaHeaders = [];
@@ -645,7 +653,7 @@ test("relays canonical per-request metadata through HTTP and never forwards the 
   });
   t.after(() => server.close());
   const { head, peer } = await connect(port, {
-    headers: { Authorization: `Bearer ${CALLER_KEY}` },
+    headers: { Authorization: `Bearer ${CALLER_KEY}`, ...ardi },
   });
   assert.match(head, /^HTTP\/1\.1 101 Switching Protocols/);
   const turnMetadata = JSON.stringify({ request_kind: "turn", turn_id: "turn-paid" });
@@ -670,6 +678,7 @@ test("relays canonical per-request metadata through HTTP and never forwards the 
   assert.equal((await peer.nextJson()).type, "response.output_item.done");
   assert.equal((await peer.nextJson()).type, "response.completed");
   assert.equal(authorizations[0], undefined);
+  for (const [field, value] of Object.entries(ardi)) assert.equal(requestHeaders[0][field], value);
   assert.equal(betaHeaders[0], undefined, "the edge-only WebSocket beta must stop at the edge");
   assert.equal(bodies[0].type, undefined);
   assert.equal(bodies[0].previous_response_id, undefined);

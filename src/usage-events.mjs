@@ -13,6 +13,7 @@ import { STATE_DIR } from "./paths.mjs";
 import { canonicalProviderId } from "./provider-selection.mjs";
 import { acceptedInputTokens } from "./context-window-drift.mjs";
 import { serviceTierMetadata, usageDiagnosticMetadata } from "./request-diagnostics.mjs";
+import { ardiUsageMetadata, currentArdiMetadata } from "./ardi-metadata.mjs";
 
 export const USAGE_EVENTS_PATH = path.join(STATE_DIR, "usage-events.jsonl");
 
@@ -114,6 +115,7 @@ export function goBillingFromResponsesEvent(event) {
 }
 
 export function recordUsageEvent({
+  ardi = currentArdiMetadata(),
   goBilling,
   model,
   provider,
@@ -251,6 +253,7 @@ export function recordUsageEvent({
   freePoolReason,
   at = Date.now(),
 }) {
+  const checkedArdi = ardiUsageMetadata(ardi);
   const diagnostics = usageDiagnosticMetadata({
     requestId,
     requestKind,
@@ -271,6 +274,7 @@ export function recordUsageEvent({
       emptyCompletionRetried,
     }),
     meteringVersion: 1,
+    ...(checkedArdi ? { ardi: checkedArdi } : {}),
     ...(provider === "opencode-go" && safeGoBilling(goBilling) ? { goBilling: safeGoBilling(goBilling) } : {}),
     at: new Date(at).toISOString(),
     model: safeText(model, "unknown"),
@@ -612,6 +616,7 @@ export function recentUsageEvents({
         return {
           ...serviceTierMetadata(event),
           ...(event.meteringVersion === 1 ? { meteringVersion: 1 } : {}),
+          ...(ardiUsageMetadata(event.ardi) ? { ardi: ardiUsageMetadata(event.ardi) } : {}),
           ...(event.provider === "opencode-go" && safeGoBilling(event.goBilling) ? { goBilling: safeGoBilling(event.goBilling) } : {}),
           at: event.at,
           model: safeText(event.model, "unknown"),

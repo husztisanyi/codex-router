@@ -206,12 +206,17 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
   writeFileSync(path.join(directory, "enabled-providers.json"), JSON.stringify({ version: 1, providers: ["custom"] }));
   writeFileSync(path.join(directory, "vision-bridge.json"), JSON.stringify({ version: 1, enabled: false }));
   let gatewayChatCalls = 0;
+  const ardi = { program: "test-program", task: "test-task", run: "test-run",
+    role: "builder", agent: "test-agent", runtime: "codex" };
+  const ardiHeaders = Object.fromEntries(Object.entries(ardi).map(([field, value]) => [`x-ardi-${field}`, value]));
+  const ardiEvent = { ...ardi, budgetScope: Object.values(ardi).join(":") };
   const gateway = await serve(async (request, response) => {
     const body = await readJson(request);
     if (body.model === chat.entry.gatewayModel) {
       gatewayChatCalls += 1;
       assert.equal(request.headers.authorization, `Bearer ${internal}`);
       assert.equal(request.headers["chatgpt-account-id"], undefined);
+      assert.deepEqual(JSON.parse(request.headers["x-litellm-spend-logs-metadata"]), { ardi: ardiEvent });
       json(response, snapshot([textItem("Synthetic translated chat control")]));
       return;
     }
@@ -230,6 +235,7 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
     KIMI_INTERNAL_KEY: internal, CODEX_ROUTER_API_BASE_URL: `http://127.0.0.1:${apiPort}/v1`,
     CODEX_ROUTER_API_HEALTH_URL: `http://127.0.0.1:${apiPort}/health`,
     CODEX_ROUTER_GATEWAY_BASE_URL: `${gateway}/v1`, CODEX_ROUTER_GATEWAY_HEALTH_URL: `${gateway}/health`,
+    CODEX_ROUTER_ARDI_GATEWAY_ORIGIN: gateway,
     CODEX_NATIVE_BASE_URL: native, CODEX_ROUTER_NO_DISCOVERY: "0", CODEX_ROUTER_SHOW_ALL_MODELS: "1", CODEX_ROUTER_QUIET: "1",
     ...Object.fromEntries(samples.map((sample) => [sample.variable, sample.key])),
   });
@@ -383,11 +389,14 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
   await t.test("a Chat model still uses the gateway in the same compatibility-enabled installation", async () => {
     mode = "plain";
     const before = observed.length;
-    const response = await post(chat, { stream: false, tools: [] });
+    const beforeUsage = ledger(directory).length;
+    const response = await post(chat, { stream: false, tools: [] }, "/responses", { headers: ardiHeaders });
     const body = await response.json();
     assert.equal(response.status, 200, JSON.stringify(body));
     assert.equal(body.output[0].content[0].text, "Synthetic translated chat control");
     assert.equal(gatewayChatCalls, 1);
+    await waitUntil(() => ledger(directory).length > beforeUsage, children);
+    assert.deepEqual(ledger(directory).at(-1).ardi, ardiEvent);
     assert.equal(observed.length, before, "a translated Chat model must not enter the direct Responses API path");
   });
 
@@ -396,6 +405,7 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
     for (const sent of observed) {
       assert.equal(sent.headers.authorization, `Bearer ${sent.sample.key}`);
       assert.equal(sent.headers["chatgpt-account-id"], undefined);
+      assert.equal(sent.headers["x-litellm-spend-logs-metadata"], undefined);
       assert.equal(sent.path, "/v1/responses");
       assert.ok(sent.body.model === sent.sample.upstreamId,
         "the endpoint must receive only one of its bound synthetic upstream identities");
