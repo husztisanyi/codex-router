@@ -8,6 +8,7 @@ authorization. Verify the checkout, running router and current task first.
 - [Repository overview](../README.md) — supported routes and usage.
 - [Codex integration](CODEX.md) — Codex-specific setup.
 - [Development guide](DEVELOPMENT.md) — development and verification.
+- [ARDI-managed routing](ARDI.md) — role-bound LiteLLM keys, metadata and fail-closed gateway routing.
 
 ## Historical handoffs
 

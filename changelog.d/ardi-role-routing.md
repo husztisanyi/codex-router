@@ -1,0 +1,1 @@
+- Bind role-scoped caller paths to distinct builder and reviewer LiteLLM keys, require matching run metadata, and refuse native or direct-provider execution before dispatch.

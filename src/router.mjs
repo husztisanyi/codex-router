@@ -267,7 +267,12 @@ import {
   supportsOpenAIModelEndpoint,
 } from "./openai-endpoint-policy.mjs";
 import { recordUsageEvent } from "./usage-events.mjs";
-import { ardiGatewayHeaders, withArdiRequest } from "./ardi-metadata.mjs";
+import {
+  ardiCallerRole,
+  ardiGatewayHeaders,
+  isAuthenticatedArdiRequest,
+  withArdiRequest,
+} from "./ardi-metadata.mjs";
 import {
   assertGoalContinuationProgress,
   GoalContinuationNoProgressError,
@@ -1072,13 +1077,13 @@ function normalizeNativeEffortCompatibility(payload) {
   return payload;
 }
 
-function routedHeaders() {
+function routedHeaders(target) {
   return {
     Authorization: `Bearer ${INTERNAL_KEY}`,
     "Content-Type": "application/json",
     "Accept-Encoding": "identity",
     "User-Agent": `codex-router/${VERSION}`,
-    ...ardiGatewayHeaders(GATEWAY_BASE, process.env.CODEX_ROUTER_ARDI_GATEWAY_ORIGIN,
+    ...ardiGatewayHeaders(target, process.env.CODEX_ROUTER_ARDI_GATEWAY_ORIGIN,
       process.env.CODEX_ROUTER_ARDI_TAG_SCOPE),
   };
 }
@@ -2363,7 +2368,7 @@ async function readVisionEvidence({ url, engine, nativeCall, effort, question, k
       engine,
       imageUrl: url,
       gatewayBase: GATEWAY_BASE,
-      headers: routedHeaders(),
+      headers: routedHeaders(GATEWAY_BASE + "/responses"),
       nativeCall,
       effort,
       question,
@@ -3237,9 +3242,10 @@ async function summarizeWith(
   // Compaction is another hop on the route's transport: a Grok summary can
   // reason for as long as a turn, so it uses the same long-idle pool.
   observation?.prepared(searchCompatibility.payload, route);
-  const upstream = await (observation?.fetch ?? fetchForRoute)(route, routedResponsesTarget(route), {
+  const target = routedResponsesTarget(route);
+  const upstream = await (observation?.fetch ?? fetchForRoute)(route, target, {
     method: "POST",
-    headers: routedHeaders(),
+    headers: routedHeaders(target),
     body: serialized,
     signal,
   });
@@ -4215,12 +4221,13 @@ async function buildRoutedRequest({ request, payload, route, agedInput }) {
     needsZenFreeToolCompatibility(route) ? agedInput : input,
     { namespaces: flattenedNamespaces },
   );
+  const target = routedResponsesTarget(route);
   return {
     body: Buffer.from(JSON.stringify(routed), "utf8"),
     usageDiagnostics,
     providerTools: routed.tools,
-    target: routedResponsesTarget(route),
-    headers: routedHeaders(),
+    target,
+    headers: routedHeaders(target),
     // The exact mode used while constructing this body. Failover compares it
     // with the immutable source contract as well as live state immediately
     // before send, so transient sidecar changes cannot validate stale bytes.
@@ -4768,7 +4775,7 @@ async function handleResponses(request, response, requestUrl) {
   });
   try {
     if (!requireCodexTransport(request, response)) return;
-    let exactRouteProbe = exactRouteProbeRequested(request.headers);
+    let exactRouteProbe = exactRouteProbeRequested(request.headers) || isAuthenticatedArdiRequest();
     const contentEncoding = String(request.headers["content-encoding"] || "");
     const compressed = contentEncoding.split(",").some((value) => value.trim() && value.trim().toLowerCase() !== "identity");
     const received = await readResponsesRequest(request, {
@@ -4922,6 +4929,19 @@ async function handleResponses(request, response, requestUrl) {
     route = registeredRoute && routeProviderEnabled(registeredRoute.provider)
       ? registeredRoute
       : undefined;
+    if (isAuthenticatedArdiRequest() && (!route ||
+        routeExecution(route, { providerForModel }).transport === "direct-responses")) {
+      writeJson(response, 403, {
+        error: {
+          type: "ardi_gateway_required",
+          code: "ardi_gateway_required",
+          message: "ARDI-managed traffic requires an enabled model routed through the configured LiteLLM gateway.",
+        },
+      });
+      finalStatus = 403;
+      activityStatus = 403;
+      return;
+    }
     // free/auto is one picker entry over many free models. Resolve it here to
     // the first member that is neither drained nor hidden; the rest are tried
     // in order below if that one fails before answering.
@@ -6962,7 +6982,8 @@ async function handleEmbeddings(request, response, requestUrl) {
       });
       return;
     }
-    const headers = routedHeaders();
+    const target = API_BASE + "/embeddings";
+    const headers = routedHeaders(target);
     const requestId = safeForwardedRequestId(request.headers["x-request-id"]);
     if (requestId) headers["X-Request-Id"] = requestId;
     await holdForStartup(["api"], controller.signal);
@@ -7101,7 +7122,8 @@ async function handleDecisions(request, response, requestUrl) {
       });
       return;
     }
-    const headers = routedHeaders();
+    const target = API_BASE + "/decisions";
+    const headers = routedHeaders(target);
     const requestId = safeForwardedRequestId(request.headers["x-request-id"]);
     if (requestId) headers["X-Request-Id"] = requestId;
     await holdForStartup(["api"], controller.signal);
@@ -7180,6 +7202,24 @@ async function handleRequest(request, response) {
     return;
   }
 
+  const ardiCaller = ardiCallerRole(requestUrl.pathname);
+  if (ardiCaller) {
+    requestUrl.pathname = ardiCaller.route;
+    if (request.method !== "POST" ||
+        !["/responses", "/v1/responses", "/responses/compact", "/v1/responses/compact"].includes(requestUrl.pathname)) {
+      writeJson(response, 403, {
+        error: {
+          type: "ardi_route_forbidden",
+          code: "ardi_route_forbidden",
+          message: "ARDI role callers may use only the managed Responses routes.",
+        },
+      });
+      return;
+    }
+    await withArdiRequest(request.headers,
+      () => handleResponses(request, response, requestUrl), { role: ardiCaller.role });
+    return;
+  }
   const route = authenticatedCallerRoute(request, requestUrl);
   if (!route) {
     writeJson(response, 401, {

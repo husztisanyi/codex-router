@@ -29,6 +29,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const caller = "synthetic-direct-responses-caller-capability";
 const internal = "synthetic-direct-responses-internal-capability";
 const nativeCredential = "synthetic-direct-responses-native-credential";
+const ardiBuilderCaller = "synthetic-ardi-builder-caller-capability";
+const ardiReviewerCaller = "synthetic-ardi-reviewer-caller-capability";
+const ardiBuilderGateway = "sk-synthetic-ardi-builder-gateway-key";
+const ardiReviewerGateway = "sk-synthetic-ardi-reviewer-gateway-key";
 const namespace = "mcp__cua_repl";
 const callId = "call_cua_identity";
 const customCallId = "call_patch_identity";
@@ -206,19 +210,33 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
   writeFileSync(path.join(directory, "enabled-providers.json"), JSON.stringify({ version: 1, providers: ["custom"] }));
   writeFileSync(path.join(directory, "vision-bridge.json"), JSON.stringify({ version: 1, enabled: false }));
   let gatewayChatCalls = 0;
+  let ardiBuilderGatewayCalls = 0;
+  let ardiReviewerGatewayCalls = 0;
   const ardi = { program: "test-program", task: "test-task", run: "test-run",
     role: "builder", agent: "test-agent", runtime: "codex" };
   const ardiHeaders = Object.fromEntries(Object.entries(ardi).map(([field, value]) => [`x-ardi-${field}`, value]));
   const ardiEvent = { ...ardi, budgetScope: Object.values(ardi).join(":") };
+  const ardiRoleBuilderEvent = { ...ardiEvent, roleAuthenticated: true };
+  const ardiReviewer = { ...ardi, role: "reviewer", agent: "test-reviewer" };
+  const ardiReviewerHeaders = Object.fromEntries(Object.entries(ardiReviewer)
+    .map(([field, value]) => ["x-ardi-" + field, value]));
+  const ardiReviewerEvent = { ...ardiReviewer, budgetScope: Object.values(ardiReviewer).join(":") };
+  const ardiRoleReviewerEvent = { ...ardiReviewerEvent, roleAuthenticated: true };
   const gateway = await serve(async (request, response) => {
     const body = await readJson(request);
     if (body.model === chat.entry.gatewayModel) {
       gatewayChatCalls += 1;
-      assert.equal(request.headers.authorization, `Bearer ${internal}`);
+      const gatewayKey = String(request.headers.authorization || "").slice(7);
+      const event = gatewayKey === ardiReviewerGateway ? ardiRoleReviewerEvent
+        : gatewayKey === ardiBuilderGateway ? ardiRoleBuilderEvent : ardiEvent;
+      if (gatewayKey === ardiBuilderGateway) ardiBuilderGatewayCalls += 1;
+      if (gatewayKey === ardiReviewerGateway) ardiReviewerGatewayCalls += 1;
+      assert.ok([internal, ardiBuilderGateway, ardiReviewerGateway].includes(gatewayKey));
       assert.equal(request.headers["chatgpt-account-id"], undefined);
-      assert.deepEqual(JSON.parse(request.headers["x-litellm-spend-logs-metadata"]), { ardi: ardiEvent });
+      assert.deepEqual(JSON.parse(request.headers["x-litellm-spend-logs-metadata"]), { ardi: event });
       assert.equal(request.headers["x-litellm-tags"],
-        Object.entries(ardi).map(([field, value]) => `ardi_${field}:${value}`).join(","));
+        Object.entries(event).filter(([field]) => !["budgetScope", "roleAuthenticated"].includes(field))
+          .map(([field, value]) => "ardi_" + field + ":" + value).join(","));
       json(response, snapshot([textItem("Synthetic translated chat control")]));
       return;
     }
@@ -239,6 +257,10 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
     CODEX_ROUTER_GATEWAY_BASE_URL: `${gateway}/v1`, CODEX_ROUTER_GATEWAY_HEALTH_URL: `${gateway}/health`,
     CODEX_ROUTER_ARDI_GATEWAY_ORIGIN: gateway,
     CODEX_ROUTER_ARDI_TAG_SCOPE: ardiEvent.budgetScope,
+    CODEX_ROUTER_ARDI_CALLER_BUILDER_KEY: ardiBuilderCaller,
+    CODEX_ROUTER_ARDI_CALLER_REVIEWER_KEY: ardiReviewerCaller,
+    CODEX_ROUTER_ARDI_GATEWAY_BUILDER_KEY: ardiBuilderGateway,
+    CODEX_ROUTER_ARDI_GATEWAY_REVIEWER_KEY: ardiReviewerGateway,
     CODEX_NATIVE_BASE_URL: native, CODEX_ROUTER_NO_DISCOVERY: "0", CODEX_ROUTER_SHOW_ALL_MODELS: "1", CODEX_ROUTER_QUIET: "1",
     ...Object.fromEntries(samples.map((sample) => [sample.variable, sample.key])),
   });
@@ -401,6 +423,46 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
     await waitUntil(() => ledger(directory).length > beforeUsage, children);
     assert.deepEqual(ledger(directory).at(-1).ardi, ardiEvent);
     assert.equal(observed.length, before, "a translated Chat model must not enter the direct Responses API path");
+  });
+
+  await t.test("ARDI role path capabilities select isolated gateway keys without fallback", async () => {
+    mode = "plain";
+    const builderBase = callerBaseUrl(routerPort, ardiBuilderCaller);
+    const reviewerBase = callerBaseUrl(routerPort, ardiReviewerCaller);
+    let beforeUsage = ledger(directory).length;
+    let beforeGateway = gatewayChatCalls;
+    const builderResponse = await post(chat, { stream: false, tools: [] }, "/responses",
+      { baseUrl: builderBase, headers: ardiHeaders });
+    assert.equal(builderResponse.status, 200, await builderResponse.text());
+    await waitUntil(() => ledger(directory).length > beforeUsage, children);
+    assert.equal(gatewayChatCalls, beforeGateway + 1);
+    assert.equal(ardiBuilderGatewayCalls, 1);
+    assert.deepEqual(ledger(directory).at(-1).ardi, ardiRoleBuilderEvent);
+
+    beforeUsage = ledger(directory).length;
+    beforeGateway = gatewayChatCalls;
+    const reviewerResponse = await post(chat, { stream: false, tools: [] }, "/responses",
+      { baseUrl: reviewerBase, headers: ardiReviewerHeaders });
+    assert.equal(reviewerResponse.status, 200, await reviewerResponse.text());
+    await waitUntil(() => ledger(directory).length > beforeUsage, children);
+    assert.equal(gatewayChatCalls, beforeGateway + 1);
+    assert.equal(ardiReviewerGatewayCalls, 1);
+    assert.deepEqual(ledger(directory).at(-1).ardi, ardiRoleReviewerEvent);
+
+    const spoofed = await post(chat, { stream: false, tools: [] }, "/responses",
+      { baseUrl: builderBase, headers: ardiReviewerHeaders });
+    assert.equal(spoofed.status, 400, await spoofed.text());
+    assert.equal(gatewayChatCalls, beforeGateway + 1);
+    assert.equal(ardiBuilderGatewayCalls, 1);
+
+    const directAttempts = observed.length;
+    const direct = await post(samples[0], { stream: false }, "/responses",
+      { baseUrl: builderBase, headers: ardiHeaders });
+    assert.equal(direct.status, 403, await direct.text());
+    assert.equal(observed.length, directAttempts, "ARDI role traffic must not reach a direct provider route");
+
+    const unsupported = await fetch(builderBase + "/models", { headers: ardiHeaders });
+    assert.equal(unsupported.status, 403);
   });
 
   await t.test("each endpoint sees only its bound synthetic credential and no router or native capability", () => {
