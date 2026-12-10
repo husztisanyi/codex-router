@@ -1078,7 +1078,8 @@ function routedHeaders() {
     "Content-Type": "application/json",
     "Accept-Encoding": "identity",
     "User-Agent": `codex-router/${VERSION}`,
-    ...ardiGatewayHeaders(GATEWAY_BASE, process.env.CODEX_ROUTER_ARDI_GATEWAY_ORIGIN),
+    ...ardiGatewayHeaders(GATEWAY_BASE, process.env.CODEX_ROUTER_ARDI_GATEWAY_ORIGIN,
+      process.env.CODEX_ROUTER_ARDI_TAG_SCOPE),
   };
 }
 

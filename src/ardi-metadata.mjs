@@ -34,9 +34,13 @@ export function currentArdiMetadata() {
   return requestScope.getStore();
 }
 
-export function ardiGatewayHeaders(gatewayBase, configuredOrigin) {
+export function ardiGatewayHeaders(gatewayBase, configuredOrigin, managedScope) {
   const context = currentArdiMetadata();
   if (!context || !configuredOrigin || new URL(gatewayBase).origin !== configuredOrigin) return {};
   // Attribution only. LiteLLM keys enforce role and scope, independently of this header.
-  return { "x-litellm-spend-logs-metadata": JSON.stringify({ ardi: context }) };
+  const headers = { "x-litellm-spend-logs-metadata": JSON.stringify({ ardi: context }) };
+  if (managedScope === context.budgetScope) {
+    headers["x-litellm-tags"] = fields.map((field) => `ardi_${field}:${context[field]}`).join(",");
+  }
+  return headers;
 }

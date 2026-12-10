@@ -217,6 +217,8 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
       assert.equal(request.headers.authorization, `Bearer ${internal}`);
       assert.equal(request.headers["chatgpt-account-id"], undefined);
       assert.deepEqual(JSON.parse(request.headers["x-litellm-spend-logs-metadata"]), { ardi: ardiEvent });
+      assert.equal(request.headers["x-litellm-tags"],
+        Object.entries(ardi).map(([field, value]) => `ardi_${field}:${value}`).join(","));
       json(response, snapshot([textItem("Synthetic translated chat control")]));
       return;
     }
@@ -236,6 +238,7 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
     CODEX_ROUTER_API_HEALTH_URL: `http://127.0.0.1:${apiPort}/health`,
     CODEX_ROUTER_GATEWAY_BASE_URL: `${gateway}/v1`, CODEX_ROUTER_GATEWAY_HEALTH_URL: `${gateway}/health`,
     CODEX_ROUTER_ARDI_GATEWAY_ORIGIN: gateway,
+    CODEX_ROUTER_ARDI_TAG_SCOPE: ardiEvent.budgetScope,
     CODEX_NATIVE_BASE_URL: native, CODEX_ROUTER_NO_DISCOVERY: "0", CODEX_ROUTER_SHOW_ALL_MODELS: "1", CODEX_ROUTER_QUIET: "1",
     ...Object.fromEntries(samples.map((sample) => [sample.variable, sample.key])),
   });
@@ -406,6 +409,7 @@ test("direct Responses retains the canonical Router and API contracts", { timeou
       assert.equal(sent.headers.authorization, `Bearer ${sent.sample.key}`);
       assert.equal(sent.headers["chatgpt-account-id"], undefined);
       assert.equal(sent.headers["x-litellm-spend-logs-metadata"], undefined);
+      assert.equal(sent.headers["x-litellm-tags"], undefined);
       assert.equal(sent.path, "/v1/responses");
       assert.ok(sent.body.model === sent.sample.upstreamId,
         "the endpoint must receive only one of its bound synthetic upstream identities");
