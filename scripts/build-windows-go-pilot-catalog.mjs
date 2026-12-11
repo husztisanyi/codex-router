@@ -105,7 +105,11 @@ const localModels = fs.existsSync(outputPath)
   ? JSON.parse(fs.readFileSync(outputPath, "utf8").replace(/^\uFEFF/, "")).models
     .filter((model) => model.slug.startsWith("andor/") || model.slug.startsWith("macstudio/"))
   : [];
+const commandCodeEnabled = JSON.parse(fs.readFileSync(`${stateDir}/enabled-providers.json`, "utf8")).providers.includes("commandcode");
+const commandCodeFlash = MODELS.find((model) => model.slug === "commandcode/deepseek-v4.1-flash");
+if (commandCodeEnabled && !commandCodeFlash) throw new Error("Command Code DeepSeek registry entry is missing");
 const models = orderWindowsGoPicker([
+  ...(commandCodeEnabled ? [routedModel(direct, commandCodeFlash)] : []),
   deepSeek, routedEntry("glm-5.3"), routedEntry("glm-5.3-flash"), routedEntry("minimax-m3.1-flash"),
   ...localModels, ...natives, ...apiModels, auto,
 ]);

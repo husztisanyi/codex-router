@@ -1,4 +1,5 @@
 function modelGroup(slug) {
+  if (slug.startsWith("commandcode/")) return -1;
   if (slug.startsWith("opencode-go-responses/")) return 0;
   if (slug.startsWith("andor/")) return 1;
   if (slug === "pilot/auto") return 3;

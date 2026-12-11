@@ -1313,7 +1313,7 @@ export function publishCatalog({ refreshNative = refresh, output = true } = {}) 
     atomicJson(NATIVE_ALIAS_PATH, { version: 1, mode: aliasMode, aliases, bindings });
     writeAnnouncedAt(announcedAt);
     atomicJson(MERGED_CATALOG_PATH, {
-      models: publishHiddenAfterVisible((codingPilotEnabled() ? codingPilotCatalog(merged) : merged).map((model) => {
+      models: publishHiddenAfterVisible((codingPilotEnabled() ? codingPilotCatalog(merged, { showCommandCodeFlash: visibleModels.has("commandcode/deepseek-v4.1-flash") && !effectiveHiddenModels.has("commandcode/deepseek-v4.1-flash") }) : merged).map((model) => {
         const slug = String(model.slug);
         if (codingPilotEnabled()) return model;
         // In login-free mode a native-looking slot is an alias for a routed

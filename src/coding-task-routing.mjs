@@ -85,7 +85,7 @@ export function resolveCodingAuto({ stateDir, threadId, payload }) {
   return ROUTES[stored];
 }
 
-export function codingPilotCatalog(models) {
+export function codingPilotCatalog(models, { showCommandCodeFlash = false } = {}) {
   const terra = models.find((model) => model.slug === TERRA_MODEL);
   const sol = models.find((model) => model.slug === SOL_MODEL);
   const flash = models.find((model) => model.slug === FLASH_MODEL);
@@ -93,6 +93,7 @@ export function codingPilotCatalog(models) {
     throw new Error("The coding pilot needs visible Terra, Sol and OpenCode Go Flash routes");
   }
   const available = new Set([TERRA_MODEL, SOL_MODEL, FLASH_MODEL]);
+  if (showCommandCodeFlash) available.add("commandcode/deepseek-v4.1-flash");
   const effort = terra.supported_reasoning_levels.find((level) => level.effort === "medium");
   if (!effort) throw new Error("Terra Medium is unavailable");
   const auto = {
