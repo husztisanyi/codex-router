@@ -283,6 +283,31 @@ test("the savings guard falls back to 32KiB while retaining proven large-result 
   assert.equal(result.input.some(item => item.role === "developer"), false);
 });
 
+test("a raised per-model floor survives the savings guard", async t => {
+  const options = { ...await fixture(t), now: Date.now() };
+  const saved = await retainToolResult(full, options);
+  const proof = readRetainedToolResult(saved.handle, { ...options, limit: 1 });
+  // 48 KiB sits above the default 32 KiB floor but below a 192 KiB floor that a
+  // cache-heavy provider needs before a rewrite can pay for itself.
+  const medium = "m".repeat(48 * 1024);
+  const input = [...history(),
+    { type: "function_call", name: "exec_command", call_id: "medium", arguments: "{}" },
+    { type: "function_call_output", call_id: "medium", output: medium },
+    { type: "reasoning", summary: [] },
+    { type: "function_call_output", call_id: "reader", output: JSON.stringify(proof) },
+  ];
+  const writes = [];
+  const result = await ageToolResultsWithRecovery(input, {
+    tools, scope: options.scope, frontier: 0, minBytes: 192 * 1024, readbackHint: true, minSavingsBytes: 128 * 1024,
+    retain(text, info) { writes.push(info.callId); return retainToolResult(text, { ...options, ...info }); },
+  });
+  assert.deepEqual(writes, [], "a raised floor must not fall back to 32 KiB");
+  assert.equal(result.stats.toolResultsAged, 0);
+  const mediumItem = result.input.find(item => item.call_id === "medium" && item.type === "function_call_output");
+  assert.equal(mediumItem.output, medium, "the sub-floor result keeps its full text");
+  assert.equal(result.input.some(item => item.role === "developer"), false);
+});
+
 test("unverified reader receipts suppress optional probes instead of requesting them repeatedly", async t => {
   const options = { ...await fixture(t), now: Date.now() };
   const saved = await retainToolResult(full, options);

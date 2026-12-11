@@ -354,6 +354,36 @@ test("Responses provider errors stay structured and do not gain a second termina
   }]);
 });
 
+test("Responses error followed by response.failed keeps the structured terminal", async () => {
+  const output = frames(await transformText(createResponsesStreamTransform(), [
+    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_a\"}}\n\n",
+    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model.\"}}\n\n",
+    "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_a\",\"status\":\"failed\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"Your input exceeds the context window of this model.\"}}}\n\n",
+    "data: [DONE]\n\n",
+  ]));
+  assert.deepEqual(output.map((frame) => frame.data?.type ?? frame.data), [
+    "response.created", "error", "response.failed", "[DONE]",
+  ]);
+  assert.equal(output.some((frame) => frame.data?.code === "invalid_responses_stream"), false);
+});
+
+test("Responses error followed by DONE keeps one diagnostic and no synthetic failure", async () => {
+  const output = frames(await transformText(createResponsesStreamTransform(), [
+    "event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"upstream gave up\"}\n\n",
+    "data: [DONE]\n\n",
+  ]));
+  assert.deepEqual(output.map((frame) => frame.data?.type ?? frame.data), ["error", "[DONE]"]);
+});
+
+test("Responses output after an error is still rejected", async () => {
+  const output = frames(await transformText(createResponsesStreamTransform(), [
+    "event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"upstream gave up\"}\n\n",
+    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"late\"}\n\n",
+  ]));
+  assert.equal(output.at(-1).data.code, "invalid_responses_stream");
+  assert.match(output.at(-1).data.message, /after its error event/);
+});
+
 test("Responses stream rejects malformed JSON event data without relaying it", async () => {
   await assert.rejects(
     transformText(createResponsesStreamTransform(), [
