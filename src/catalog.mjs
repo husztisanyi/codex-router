@@ -883,6 +883,7 @@ function writeAnnouncedAt(announcedAt) {
 function pickerProviderGroup(provider) {
   const value = String(provider || "");
   if (value === "antigravity-oauth") return { rank: 0, key: "antigravity" };
+  if (value === "commandcode") return { rank: 1, key: "commandcode" };
   if (value === "deepseek") return { rank: 1, key: "deepseek" };
   // The opencode family shares one stored key: `opencode-go` and its variants
   // (`opencode-go-messages`, `opencode-go-responses`, `opencode-zen` and the
@@ -1313,7 +1314,7 @@ export function publishCatalog({ refreshNative = refresh, output = true } = {}) 
     atomicJson(NATIVE_ALIAS_PATH, { version: 1, mode: aliasMode, aliases, bindings });
     writeAnnouncedAt(announcedAt);
     atomicJson(MERGED_CATALOG_PATH, {
-      models: publishHiddenAfterVisible((codingPilotEnabled() ? codingPilotCatalog(merged) : merged).map((model) => {
+      models: publishHiddenAfterVisible((codingPilotEnabled() ? codingPilotCatalog(merged, { showCommandCodeFlash: visibleModels.has("commandcode/deepseek-v4.1-flash") && !effectiveHiddenModels.has("commandcode/deepseek-v4.1-flash") }) : merged).map((model) => {
         const slug = String(model.slug);
         if (codingPilotEnabled()) return model;
         // In login-free mode a native-looking slot is an alias for a routed

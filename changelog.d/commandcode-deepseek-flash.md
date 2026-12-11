@@ -1,0 +1,1 @@
+- **Command Code's DeepSeek V4.1 Flash is a first-class picker model now: it offers low/medium/high/max effort, sits above the OpenCode routes, and both Windows catalog builders emit it when the provider is enabled.** The route keeps the OpenCode DeepSeek entry untouched for when its monthly quota returns.
