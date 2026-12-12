@@ -1032,17 +1032,28 @@ function behaviorTemplateFor(nativeModels, model, fallback) {
   return nativeModels.find((candidate) => candidate.slug === model.behaviorTemplate) || fallback;
 }
 
-// Operator-pinned picker routes. A pinned model is published at the very top
-// of the Codex picker, ahead of the account's native GPT entries, in the order
-// listed here. Only the published priority changes: failover ranking, the
-// vision bridge and every spawn_agent override keep the registry's authored
-// value. A pin whose slug is not in the routed set is ignored, so removing the
+// The operator's picker order. Codex lists the picker in priority order, so the
+// order of this array is the order the operator sees: the newest model of each
+// family first (DeepSeek, Terra, Astra, Luna), then the older generations that
+// stay visible, then the login-free aliases and the Auto route. Only the
+// published priority changes: failover ranking, the vision bridge and every
+// spawn_agent override keep the registry's authored value. A slug that is not
+// published, or that was retired to a hidden slot, is skipped, so removing the
 // underlying user model cannot leave a dead slot behind.
 const PINNED_PICKER_SLUGS = Object.freeze([
-  // The operator's primary DeepSeek route.
+  // Newest of each family, in the operator's requested order.
   "vps2-litellm/deepseek-v4.1-flash",
-  // Newest OpenAI API reasoning model, right under DeepSeek.
+  "gpt-6.1-terra",
   "openai-api/gpt-6.3-astra",
+  "gpt-6-luna",
+  // Older generations that remain visible, newest first.
+  "gpt-6.2-astra",
+  "gpt-6.2-sol",
+  "gpt-6.1-sol",
+  // Login-free alias slots keep their published slugs but sit below the real
+  // entries so the same model is not offered twice in the first screenful.
+  "openai-api/gpt-6.1-terra",
+  "openai-api/gpt-6.2-sol",
 ]);
 
 // Native Codex entries retired from the picker. They stay published as hidden
@@ -1071,7 +1082,12 @@ export function buildMergedCatalog(
   }
   const ordered = routedPickerPriorities(native.models, routedModelsList);
   const routedFirst = pickerOrder === "routed-first";
-  const presentSlugs = new Set(ordered.map((model) => String(model.slug)));
+  // A pin may name a native entry (the operator's GPT families) as well as a
+  // routed one, so presence is decided over both sources.
+  const presentSlugs = new Set([
+    ...ordered.map((model) => String(model.slug)),
+    ...(includeNative ? native.models.map((model) => String(model.slug)) : []),
+  ]);
   const pins = routedFirst
     ? []
     : PINNED_PICKER_SLUGS.filter((slug) => presentSlugs.has(slug));
@@ -1106,7 +1122,40 @@ export function buildMergedCatalog(
       published.has(model.slug) ? { ...entry, priority: published.get(model.slug) } : entry,
     );
   }
-  return sortCatalogModels(models.values());
+  // Only renumber when at least one pinned entry is actually published here.
+  // A catalog without the operator's families keeps its previous priority
+  // layout untouched, which is what the generic band/routed-first tests assert.
+  return sortCatalogModels(applyPickerOrder(models, routedFirst ? [] : pins).values());
+}
+
+// Rewrites the published priorities so the visible picker follows `order`
+// exactly: the listed slugs take 1..N in list order, everything else follows
+// in its existing relative order and the hidden entries are left to
+// `publishHiddenAfterVisible`. Numbers are always contiguous, because two ties
+// would let Codex fall back to slug order inside the tie.
+function applyPickerOrder(models, order) {
+  if (!order.length) return models;
+  const pinned = new Set(order.map(String));
+  let next = 1;
+  for (const slug of order) {
+    const model = models.get(slug);
+    if (!model || model.visibility === "hide") continue;
+    models.set(slug, { ...model, priority: next });
+    next += 1;
+  }
+  const rest = [...models.values()]
+    .filter((model) => model.visibility !== "hide" && !pinned.has(String(model.slug)))
+    .sort((left, right) => {
+      const delta =
+        Number(left.priority ?? Number.MAX_SAFE_INTEGER) -
+        Number(right.priority ?? Number.MAX_SAFE_INTEGER);
+      return delta || String(left.slug).localeCompare(String(right.slug));
+    });
+  for (const model of rest) {
+    models.set(model.slug, { ...model, priority: next });
+    next += 1;
+  }
+  return models;
 }
 
 // The picker priority each routed model is published under, keyed by slug,

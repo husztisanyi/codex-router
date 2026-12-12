@@ -615,6 +615,47 @@ test("merged catalog gives native models first and keeps routed providers contig
   );
 });
 
+test("the published picker follows the operator order: newest of every family, then the older allowed generations", () => {
+  const native = {
+    models: [
+      { ...template, slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", priority: 6 },
+      { ...template, slug: "gpt-6.2-astra", display_name: "GPT-6.2-Astra", priority: 4 },
+      { ...template, slug: "gpt-6.2-sol", display_name: "GPT-6.2-Sol", priority: 3 },
+      { ...template, slug: "gpt-6.1-sol", display_name: "GPT-6.1-Sol", priority: 7 },
+      { ...template, slug: "gpt-6-luna", display_name: "GPT-6-Luna", priority: 10 },
+      // A retired generation keeps publishing but must not take a picker slot.
+      { ...template, slug: "gpt-5.6-sol", display_name: "GPT-5.6-Sol", priority: 11 },
+    ],
+  };
+  const routed = [
+    { ...grok, slug: "vps2-litellm/deepseek-v4.1-flash", provider: "vps2-litellm", priority: 1 },
+    { ...grok, slug: "openai-api/gpt-6.3-astra", provider: "openai-api", priority: 2 },
+    // A v2 route keeps its authored priority in the band; the operator order
+    // still places it after every listed entry.
+    { ...grok, slug: "macstudio/auto", provider: "macstudio", priority: 50 },
+  ];
+  const merged = buildMergedCatalog(native, routed);
+  const visible = merged
+    .filter((model) => model.visibility !== "hide")
+    .sort((left, right) => left.priority - right.priority);
+
+  assert.deepEqual(
+    visible.map((model) => model.slug),
+    [
+      "vps2-litellm/deepseek-v4.1-flash",
+      "gpt-6.1-terra",
+      "openai-api/gpt-6.3-astra",
+      "gpt-6-luna",
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "gpt-6.1-sol",
+      "macstudio/auto",
+    ],
+  );
+  assert.deepEqual(visible.map((model) => model.priority), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.equal(merged.find((model) => model.slug === "gpt-5.6-sol").visibility, "hide");
+});
+
 test("v1 routed models publish in a band above the visible native maximum while v2 routes keep their authored priority", () => {
   // Issue #544: Codex sorts its picker by `priority`, so routed models that
   // reuse the native GPT integers interleave with them and vendor grouping
