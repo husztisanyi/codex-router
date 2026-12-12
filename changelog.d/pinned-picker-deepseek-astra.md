@@ -1,0 +1,1 @@
+- **Pin the operator's DeepSeek route first and publish Astra 6.3.** The published picker opens with `vps2-litellm/deepseek-v4.1-flash` and `openai-api/gpt-6.3-astra`, while the 5.6 and 6.0 natives retire to hidden slots that keep resolving for existing configs and spawn overrides.

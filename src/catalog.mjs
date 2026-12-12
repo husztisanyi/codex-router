@@ -885,6 +885,10 @@ function pickerProviderGroup(provider) {
   if (value === "antigravity-oauth") return { rank: 0, key: "antigravity" };
   if (value === "commandcode") return { rank: 1, key: "commandcode" };
   if (value === "deepseek") return { rank: 1, key: "deepseek" };
+  // The VPS2 LiteLLM gateway is the operator's primary DeepSeek route, so it
+  // belongs in the same top band as the direct DeepSeek provider rather than
+  // in the rank-3 catch-all below the OpenCode family.
+  if (value === "vps2-litellm") return { rank: 1, key: "vps2-litellm" };
   // The opencode family shares one stored key: `opencode-go` and its variants
   // (`opencode-go-messages`, `opencode-go-responses`, `opencode-zen` and the
   // Zen Messages/Responses protocol variants). Group them together so Zen
@@ -1028,6 +1032,31 @@ function behaviorTemplateFor(nativeModels, model, fallback) {
   return nativeModels.find((candidate) => candidate.slug === model.behaviorTemplate) || fallback;
 }
 
+// Operator-pinned picker routes. A pinned model is published at the very top
+// of the Codex picker, ahead of the account's native GPT entries, in the order
+// listed here. Only the published priority changes: failover ranking, the
+// vision bridge and every spawn_agent override keep the registry's authored
+// value. A pin whose slug is not in the routed set is ignored, so removing the
+// underlying user model cannot leave a dead slot behind.
+const PINNED_PICKER_SLUGS = Object.freeze([
+  // The operator's primary DeepSeek route.
+  "vps2-litellm/deepseek-v4.1-flash",
+  // Newest OpenAI API reasoning model, right under DeepSeek.
+  "openai-api/gpt-6.3-astra",
+]);
+
+// Native Codex entries retired from the picker. They stay published as hidden
+// (never deleted), so existing configs, spawn overrides and the failover graph
+// keep resolving them; only the picker slot disappears. The operator asked for
+// 6.1+ only, plus gpt-6-luna, which is deliberately not listed here.
+const RETIRED_NATIVE_PICKER_SLUGS = new Set([
+  "gpt-6-sol",
+  "gpt-6-astra",
+  "gpt-5.6-sol",
+  "gpt-5.6-terra",
+  "gpt-5.6-luna",
+]);
+
 export function buildMergedCatalog(
   native,
   routedModelsList,
@@ -1042,21 +1071,29 @@ export function buildMergedCatalog(
   }
   const ordered = routedPickerPriorities(native.models, routedModelsList);
   const routedFirst = pickerOrder === "routed-first";
-  const published = publishedPickerPriorities(native.models, ordered, { routedFirst });
+  const presentSlugs = new Set(ordered.map((model) => String(model.slug)));
+  const pins = routedFirst
+    ? []
+    : PINNED_PICKER_SLUGS.filter((slug) => presentSlugs.has(slug));
+  const published = publishedPickerPriorities(native.models, ordered, { routedFirst, pins });
   // Under routed-first every routed model was renumbered 1..N, so the natives
   // move after them by the same count. Only the published priority changes;
   // the native entry is otherwise the account's own.
-  const nativeShift = routedFirst ? published.size : 0;
+  const nativeShift = routedFirst ? published.size : pins.length;
   const models = new Map(
     includeNative
       ? native.models.map((model) => {
           const normalized = normalizeNativeModel(model);
-          const priority = Number(normalized.priority);
+          const visible =
+            RETIRED_NATIVE_PICKER_SLUGS.has(String(model.slug))
+              ? { ...normalized, visibility: "hide" }
+              : normalized;
+          const priority = Number(visible.priority);
           return [
             model.slug,
             nativeShift && Number.isFinite(priority)
-              ? { ...normalized, priority: priority + nativeShift }
-              : normalized,
+              ? { ...visible, priority: priority + nativeShift }
+              : visible,
           ];
         })
       : [],
@@ -1084,7 +1121,11 @@ export function buildMergedCatalog(
 // v2 route at its authored value would interleave it with the shifted natives
 // unpredictably. The spawn_agent override window shows a priority-ordered
 // subset, so those routes stay at the top of it either way.
-function publishedPickerPriorities(nativeModels, orderedRoutedModels, { routedFirst = false } = {}) {
+function publishedPickerPriorities(
+  nativeModels,
+  orderedRoutedModels,
+  { routedFirst = false, pins = [] } = {},
+) {
   const visible = nativeModels.filter((model) => model.visibility === "list");
   const nativeMax = Math.max(
     0,
@@ -1093,9 +1134,26 @@ function publishedPickerPriorities(nativeModels, orderedRoutedModels, { routedFi
       .filter(Number.isFinite),
   );
   const published = new Map();
-  let next = routedFirst ? 1 : nativeMax + 1;
+  if (routedFirst) {
+    let next = 1;
+    for (const model of orderedRoutedModels) {
+      published.set(model.slug, next);
+      next += 1;
+    }
+    return published;
+  }
+  // Pins occupy 1..N and the natives shift by the same count, so the pinned
+  // model is the first visible entry rather than tying with gpt-6.2-sol.
+  let next = 1;
+  for (const slug of pins) {
+    published.set(slug, next);
+    next += 1;
+  }
+  const pinned = new Set(pins);
+  next = nativeMax + pins.length + 1;
   for (const model of orderedRoutedModels) {
-    if (model.multiAgentVersion === "v2" && !routedFirst) continue;
+    if (pinned.has(String(model.slug))) continue;
+    if (model.multiAgentVersion === "v2") continue;
     published.set(model.slug, next);
     next += 1;
   }

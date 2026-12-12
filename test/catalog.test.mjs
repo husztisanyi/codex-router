@@ -1744,7 +1744,7 @@ test("catalog publication assigns login-free slots only to selected routes and p
   const codexHome = mkdtempSync(path.join(os.tmpdir(), "codex-router-selected-alias-"));
   const stateDir = path.join(codexHome, "router-state");
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-  const config = 'model = "gpt-5.6-sol"\n';
+  const config = 'model = "gpt-6.1-sol"\n';
   const selectedSlug = "openrouter/selected:free";
   const paidSlug = "openrouter/claude-fable-5.1";
   const put = (name, value) => writeFileSync(
@@ -1766,7 +1766,9 @@ test("catalog publication assigns login-free slots only to selected routes and p
   try {
     const env = {
       ...process.env,
-      CODEX_BIN: writeCatalogCodexStub(codexHome),
+      CODEX_BIN: writeCatalogCodexStub(codexHome, [
+        { slug: "gpt-6.1-sol", display_name: "GPT-6.1 Sol", visibility: "list", priority: 10 },
+      ]),
       CODEX_HOME: codexHome,
       CODEX_ROUTER_STATE_DIR: stateDir,
       MODEL_ROUTER_STATE_DIR: stateDir,
@@ -1782,10 +1784,10 @@ test("catalog publication assigns login-free slots only to selected routes and p
     const aliased = publish("1");
     assert.deepEqual(
       JSON.parse(readFileSync(path.join(stateDir, "native-aliases.json"), "utf8")).aliases,
-      { "gpt-5.6-sol": selectedSlug },
+      { "gpt-6.1-sol": selectedSlug },
     );
-    assert.equal(aliased.find((model) => model.slug === "gpt-5.6-sol").display_name, "Selected free model");
-    assert.equal(aliased.find((model) => model.slug === "gpt-5.6-sol").visibility, "list");
+    assert.equal(aliased.find((model) => model.slug === "gpt-6.1-sol").display_name, "Selected free model");
+    assert.equal(aliased.find((model) => model.slug === "gpt-6.1-sol").visibility, "list");
     assert.equal(aliased.find((model) => model.slug === paidSlug).visibility, "hide");
 
     const signedIn = publish("0");
@@ -1793,8 +1795,8 @@ test("catalog publication assigns login-free slots only to selected routes and p
       JSON.parse(readFileSync(path.join(stateDir, "native-aliases.json"), "utf8")).aliases,
       {},
     );
-    assert.equal(signedIn.find((model) => model.slug === "gpt-5.6-sol").display_name, "GPT-5.6 Sol");
-    assert.equal(signedIn.find((model) => model.slug === "gpt-5.6-sol").visibility, "list");
+    assert.equal(signedIn.find((model) => model.slug === "gpt-6.1-sol").display_name, "GPT-6.1 Sol");
+    assert.equal(signedIn.find((model) => model.slug === "gpt-6.1-sol").visibility, "list");
     assert.equal(readFileSync(path.join(codexHome, "config.toml"), "utf8"), config);
   } finally {
     rmSync(codexHome, { recursive: true, force: true });
