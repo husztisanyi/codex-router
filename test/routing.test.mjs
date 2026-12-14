@@ -9739,6 +9739,77 @@ test("routed compaction records usage and logs on success and on failure", async
   }
 });
 
+test("routed compaction preserves Retry-After on a rate-limit refusal", async () => {
+  const upstreamRequests = [];
+  const gateway = await mockServer(async (request, response) => {
+    upstreamRequests.push(await bodyJson(request));
+    const payload = Buffer.from(
+      JSON.stringify({ error: { type: "rate_limit_error", message: "too many requests" } }),
+      "utf8",
+    );
+    response.writeHead(429, {
+      "Content-Type": "application/json",
+      "Content-Length": String(payload.length),
+      "Retry-After": "7",
+    });
+    response.end(payload);
+  });
+  const stateDir = mkdtempSync(path.join(os.tmpdir(), "routing-compaction-retry-after-"));
+  const routerPort = await openPort();
+  const router = run("router.mjs", {
+    CODEX_ROUTER_PORT: String(routerPort),
+    CODEX_ROUTER_GATEWAY_BASE_URL: `http://127.0.0.1:${gateway.port}/v1`,
+    CODEX_ROUTER_QUIET: "1",
+    MODEL_ROUTER_STATE_DIR: stateDir,
+  });
+  const headers = {
+    Authorization: "Bearer CODEX_CALLER_SECRET",
+    "Content-Type": "application/json",
+  };
+  const input = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: "keep me" }] },
+  ];
+
+  try {
+    await waitFor(`${routerBase(routerPort)}/models`, router);
+
+    for (const [label, pathname, body] of [
+      [
+        "compaction V1",
+        "/responses/compact",
+        { model: "deepseek/deepseek-v4-pro", input },
+      ],
+      [
+        "compaction V2",
+        "/responses",
+        {
+          model: "deepseek/deepseek-v4-pro",
+          input: [...input, { type: "compaction_trigger" }],
+          stream: true,
+        },
+      ],
+    ]) {
+      const refused = await fetch(`${routerBase(routerPort)}${pathname}`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      assert.equal(refused.status, 429, `${label}: ${await refused.clone().text()}`);
+      assert.equal(refused.headers.get("retry-after"), "7", `${label} lost Retry-After`);
+      const failure = await refused.json();
+      assert.equal(failure.error.type, "rate_limit_error", label);
+      assert.match(failure.error.message, /Retry in about 7s\./, label);
+    }
+    // A short 429 is still the client's retry window, not a model-failover
+    // trigger, so each compaction request reached the provider exactly once.
+    assert.equal(upstreamRequests.length, 2);
+  } finally {
+    await stopChild(router);
+    await closeServer(gateway.server);
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 // AGENTS.md requires the same collaboration handling on `/responses` and
 // `/responses/compact` alike. Compaction replays the whole conversation, so a
 // `/goal` or subagent session compacting through a routed model would otherwise

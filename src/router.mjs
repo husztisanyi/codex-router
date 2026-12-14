@@ -3408,6 +3408,11 @@ async function summarize(request, payload, route, signal, { allowFailover = true
       };
     }
     const contentType = String(sent.upstream.headers.get("content-type") || "");
+    // Keep the provider's rate-limit window on the failure result. Remote
+    // compaction has its own retry loop in Codex, and without Retry-After it
+    // treats a transient 429 as terminal instead of waiting out the window.
+    const retryAfterHeader = sent.upstream.headers.get("retry-after");
+    const retryAfter = retryAfterSeconds(sent.upstream.headers);
     let parsed;
     let usagePayload;
     // An unsuccessful generation terminal is different from an HTTP refusal.
@@ -3523,11 +3528,13 @@ async function summarize(request, payload, route, signal, { allowFailover = true
       usage,
       toolResultAging: aged.stats,
       route: attemptRoute,
+      ...(retryAfterHeader ? { retryAfterHeader } : {}),
+      ...(retryAfter !== undefined ? { retryAfterSeconds: retryAfter } : {}),
     };
     const verdict = classifyRoutedFailure({
       status: upstreamStatus,
       bodyText,
-      retryAfterSeconds: retryAfterSeconds(sent.upstream.headers),
+      retryAfterSeconds: retryAfter,
     });
     const overflow = contextLengthFailure(bodyText);
     if (overflow && allowFailover && readFailoverSettings().enabled) {
@@ -3689,7 +3696,11 @@ async function handleRoutedCompaction(
           : provider?.ownedBy || provider?.displayName || servedRoute.provider,
       providerKind: provider?.kind,
       providerAuthMode: provider?.authMode,
+      retryAfterSeconds: result.retryAfterSeconds,
     });
+    if (result.retryAfterHeader) {
+      response.setHeader("Retry-After", result.retryAfterHeader);
+    }
     writeTranslatedGatewayError(response, translatedStatus, translatedError, {
       provider: servedRoute.provider,
       stream: payload.stream === true,

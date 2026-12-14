@@ -1,0 +1,1 @@
+- **Preserve `Retry-After` when routed compaction is rate-limited.** Remote compaction failures now relay the provider's wait header and use its parsed delay in the translated 429 message, matching ordinary routed turns so Codex can wait and retry instead of treating a short rate limit as a terminal compaction error.
